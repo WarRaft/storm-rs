@@ -377,6 +377,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A store's copies of a file, lowest first; a folder's one.
+    #[test]
+    fn every_copy_a_store_keeps() {
+        #[derive(Debug)]
+        struct Two;
+        impl Store for Two {
+            fn find(&self, _: &str) -> Option<Source> {
+                Some(Source::Storage(PathBuf::from("/store"), "a".into()))
+            }
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                Some(b"top".to_vec())
+            }
+            fn copies(&self, _: &str) -> Vec<Vec<u8>> {
+                vec![b"base".to_vec(), b"top".to_vec()]
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("storm-layers-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), b"folder").unwrap();
+        let (mut layers, _) = Layers::open(std::slice::from_ref(&dir), &[]);
+        layers.push_store(Box::new(Two));
+        assert_eq!(layers.copies_in(0, "a.txt"), [b"folder".to_vec()]);
+        assert_eq!(layers.copies_in(1, "a.txt"), [b"base".to_vec(), b"top".to_vec()]);
+        assert!(layers.copies_in(2, "a.txt").is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Every name: a folder's walked, a store's as it says, each once.
     #[test]
     fn every_name_of_every_layer_once() {
