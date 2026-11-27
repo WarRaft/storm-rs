@@ -33,6 +33,12 @@ pub trait Store: std::fmt::Debug + Send + Sync {
     fn names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Every copy it has of `name`, lowest first, where it keeps several
+    /// over each other (a game's mods: its locale's over its own); the one
+    /// [`read`](Self::read) gives, by itself, by default.
+    fn copies(&self, name: &str) -> Vec<Vec<u8>> {
+        self.read(name).into_iter().collect()
+    }
 }
 
 /// One place a file can come from.
@@ -160,6 +166,17 @@ impl Layers {
     pub fn holders(&self, name: &str) -> Vec<usize> {
         let Some(name) = clean_name(name) else { return Vec::new() };
         (0..self.layers.len()).filter(|&i| self.layers[i].find(&name).is_some()).collect()
+    }
+
+    /// Every copy of `name` layer `layer` has, lowest first: a store's
+    /// copies over each other ([`Store::copies`]), else its one.
+    pub fn copies_in(&self, layer: usize, name: &str) -> Vec<Vec<u8>> {
+        let Some(name) = clean_name(name) else { return Vec::new() };
+        match self.layers.get(layer) {
+            Some(Layer::Store(f)) => f.copies(&name),
+            Some(l) => l.read(&name).map(|(b, _)| b).into_iter().collect(),
+            None => Vec::new(),
+        }
     }
 
     /// The contents of `name` from layer `layer` alone (a place
