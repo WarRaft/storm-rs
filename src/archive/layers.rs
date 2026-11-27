@@ -28,6 +28,11 @@ pub trait Store: std::fmt::Debug + Send + Sync {
     fn find(&self, name: &str) -> Option<Source>;
     /// `name`'s bytes, if it has them and they read.
     fn read(&self, name: &str) -> Option<Vec<u8>>;
+    /// The names it has, as [`Layers`] takes them; none when it can't
+    /// say.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// One place a file can come from.
@@ -128,6 +133,26 @@ impl Layers {
         self.layers.iter().rev().find_map(|layer| layer.read(&name))
     }
 
+    /// Every file's name the layers know, `\`-separated, sorted, each
+    /// once (in any case: the topmost layer's spelling): an archive's by
+    /// its listfile, a folder's by walking it, a store's by what it says.
+    pub fn names(&self) -> Vec<String> {
+        let mut seen = std::collections::HashMap::new();
+        for layer in self.layers.iter().rev() {
+            let names = match layer {
+                Layer::Archive(a) => a.list_files(),
+                Layer::Folder(dir) => walk(dir),
+                Layer::Store(f) => f.names(),
+            };
+            for n in names {
+                seen.entry(n.to_ascii_lowercase()).or_insert(n);
+            }
+        }
+        let mut out: Vec<String> = seen.into_values().collect();
+        out.sort_by_key(|n| n.to_ascii_lowercase());
+        out
+    }
+
     /// Every layer that has `name`, lowest first, by its place in the
     /// stack (for [`read_in`](Self::read_in)). For a caller that reads
     /// more than the topmost copy: a file and the changes to it that
@@ -175,6 +200,25 @@ impl Layer {
             }
         }
     }
+}
+
+/// The files under `dir`, `\`-separated from it.
+fn walk(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((path, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else { continue };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let full = if prefix.is_empty() { name.clone() } else { format!("{prefix}\\{name}") };
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push((e.path(), full)),
+                Ok(t) if t.is_file() => out.push(full),
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 /// `name` as an archive names it: `\`-separated, without empty, `.` or
@@ -313,6 +357,33 @@ mod tests {
         assert_eq!(layers.read("units/a.txt").unwrap(), (b"store".to_vec(), Source::Storage(PathBuf::from("/store"), "a".into())));
         assert_eq!(layers.read("Units\\b.txt").unwrap().0, b"folder b");
         assert_eq!(layers.holders("Units/a.txt"), vec![0, 1]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every name: a folder's walked, a store's as it says, each once.
+    #[test]
+    fn every_name_of_every_layer_once() {
+        #[derive(Debug)]
+        struct Named;
+        impl Store for Named {
+            fn find(&self, _: &str) -> Option<Source> {
+                None
+            }
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn names(&self) -> Vec<String> {
+                vec!["UNITS\\A.txt".into(), "Sound\\c.wav".into()]
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("storm-layers-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Units")).unwrap();
+        std::fs::write(dir.join("Units").join("a.txt"), b"a").unwrap();
+        std::fs::write(dir.join("Units").join("b.txt"), b"b").unwrap();
+        let (mut layers, _) = Layers::open(std::slice::from_ref(&dir), &[]);
+        layers.push_store(Box::new(Named));
+        assert_eq!(layers.names(), ["Sound\\c.wav", "UNITS\\A.txt", "Units\\b.txt"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
