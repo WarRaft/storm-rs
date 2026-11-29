@@ -156,92 +156,48 @@ pub fn read_hi_block_table<R: Read + Seek>(
     Ok(entries)
 }
 
-/// Find a hash entry for a given file name.
+/// The hash entry of file `filename`, as the game's Storm finds it: the
+/// probe chain from its slot walked to the first free entry (deleted ones
+/// skipped, and those whose block index is past the `block_count` blocks);
+/// of the entries with its name, one of `locale` (not 0) at once, else the
+/// *last* neutral one (locale and platform 0: a file added again over
+/// itself, as protected maps leave them), else the first.
 pub fn get_hash_entry<'a>(
     hash_table: &'a [MpqHash],
+    block_count: usize,
     filename: &str,
     locale: u16,
 ) -> Option<&'a MpqHash> {
-    if hash_table.is_empty() {
+    let size = hash_table.len();
+    if size == 0 || !size.is_power_of_two() {
         return None;
     }
-
-    let hash_index = hash_string(filename, MPQ_HASH_TABLE_INDEX);
     let hash_a = hash_string(filename, MPQ_HASH_NAME_A);
     let hash_b = hash_string(filename, MPQ_HASH_NAME_B);
-
-    let table_size = hash_table.len() as u32;
-    let start_index = hash_index & (table_size - 1);
-    let mut index = start_index;
-
-    loop {
-        let entry = &hash_table[index as usize];
-
-        // Check if this is a matching entry
-        if entry.hash_check_a == hash_a && entry.hash_check_b == hash_b {
-            // Check locale (0 is neutral, matches any)
-            if (entry.locale == locale || entry.locale == 0 || locale == 0)
-                && !entry.is_free()
-                && !entry.is_deleted()
-            {
-                return Some(entry);
-            }
-        }
-
-        // Free entry means file doesn't exist
+    let start = hash_string(filename, MPQ_HASH_TABLE_INDEX) as usize & (size - 1);
+    let mut neutral = None;
+    let mut first = None;
+    for i in 0..size {
+        let entry = &hash_table[(start + i) & (size - 1)];
         if entry.is_free() {
-            return None;
+            break;
         }
-
-        // Move to next entry
-        index = (index + 1) & (table_size - 1);
-
-        // Wrapped around - not found
-        if index == start_index {
-            return None;
-        }
-    }
-}
-
-/// Build file entries from hash and block tables.
-pub fn build_file_table(
-    _hash_table: &[MpqHash],
-    block_table: &[MpqBlock],
-    hi_block_table: &[u16],
-    mpq_offset: u64,
-) -> Vec<FileEntry> {
-    let mut entries = Vec::with_capacity(block_table.len());
-
-    for (i, block) in block_table.iter().enumerate() {
-        // Skip entries that don't exist
-        if !block.exists() {
+        if entry.is_deleted() || entry.hash_check_a != hash_a || entry.hash_check_b != hash_b {
             continue;
         }
-
-        // Calculate 64-bit file offset
-        let hi_offset = if i < hi_block_table.len() {
-            hi_block_table[i] as u64
-        } else {
-            0
-        };
-        let byte_offset = (hi_offset << 32) | (block.file_pos as u64);
-
-        let entry = FileEntry {
-            file_name_hash: 0,
-            byte_offset: mpq_offset + byte_offset,
-            file_time: 0,
-            file_size: block.file_size,
-            compressed_size: block.compressed_size,
-            flags: block.flags,
-            crc32: 0,
-            md5: [0; MD5_DIGEST_SIZE],
-            file_name: None,
-        };
-
-        entries.push(entry);
+        if entry.masked_block_index() as usize >= block_count {
+            continue;
+        }
+        if locale != 0 && entry.locale == locale {
+            return Some(entry);
+        }
+        if entry.locale == 0 && entry.platform == 0 {
+            neutral = Some(entry);
+        } else if first.is_none() {
+            first = Some(entry);
+        }
     }
-
-    entries
+    neutral.or(first)
 }
 
 /// Find a file entry by name.
@@ -251,7 +207,7 @@ pub fn find_file_entry<'a>(
     filename: &str,
     locale: u16,
 ) -> Option<(u32, &'a MpqBlock)> {
-    let hash_entry = get_hash_entry(hash_table, filename, locale)?;
+    let hash_entry = get_hash_entry(hash_table, block_table.len(), filename, locale)?;
     let block_index = hash_entry.masked_block_index();
 
     if (block_index as usize) < block_table.len() {
@@ -263,3 +219,7 @@ pub fn find_file_entry<'a>(
 
     None
 }
+
+#[cfg(test)]
+#[path = "tables.test.rs"]
+mod tests;
