@@ -320,6 +320,117 @@ impl MpqArchive {
         locales
     }
 
+    /// What block `index` holds as a file named `name` (its offset made
+    /// absolute); `None` past the block table.
+    fn block_info(&self, index: u32, name: &str) -> Option<FileInfo> {
+        let block = self.block_table.get(index as usize)?;
+        let hi = self.hi_block_table.get(index as usize).copied().unwrap_or(0) as u64;
+        Some(FileInfo {
+            name: name.to_string(),
+            offset: self.mpq_offset + (hi << 32) + block.file_pos as u64,
+            compressed_size: block.compressed_size,
+            file_size: block.file_size,
+            flags: block.flags,
+            block_index: index,
+            crc32: 0,
+            file_time: 0,
+            md5: [0; 16],
+        })
+    }
+
+    /// The block file `name` is in, as the game finds it.
+    pub fn block_of(&self, name: &str) -> Option<u32> {
+        find_file_entry(&self.hash_table, &self.block_table, name, 0).map(|(i, _)| i)
+    }
+
+    /// Every block a hash entry leads to that holds a file, each once,
+    /// in order: the archive's files, named or not.
+    pub fn pointed_blocks(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .hash_table
+            .iter()
+            .filter(|h| !h.is_free() && !h.is_deleted())
+            .map(|h| h.masked_block_index())
+            .filter(|i| self.block_table.get(*i as usize).is_some_and(|b| b.exists()))
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Block `index` read as file `name`, or, without a name, with the
+    /// key found from its data (an encrypted file: the keys its sector
+    /// offset table or its start allow, the first that reads it whole).
+    pub fn read_block(&self, index: u32, name: Option<&str>) -> MpqResult<Vec<u8>> {
+        let info = self.block_info(index, name.unwrap_or("")).ok_or(MpqError::FileNotFound)?;
+        if !self.block_table[index as usize].exists() {
+            return Err(MpqError::FileNotFound);
+        }
+        let read = |key: Option<u32>| -> MpqResult<Vec<u8>> {
+            let mut reader = BufReader::new(File::open(&self.path)?);
+            let data = crate::file::read_file_keyed(&mut reader, self, &info, key)?;
+            if data.len() != info.file_size as usize {
+                return Err(MpqError::DecompressionFailed);
+            }
+            Ok(data)
+        };
+        if name.is_some() || info.flags & MPQ_FILE_ENCRYPTED == 0 {
+            return read(None);
+        }
+        for key in self.block_keys(index) {
+            if let Ok(data) = read(Some(key)) {
+                return Ok(data);
+            }
+        }
+        Err(MpqError::Generic(format!("block {index}: encrypted, and no key found for it without its name")))
+    }
+
+    /// The keys an encrypted block's file may have, found from its data
+    /// (StormLib's `DetectFileKey...`): a compressed one in sectors by its
+    /// sector offset table (its first entry the table's size, or a few
+    /// bytes more), the rest by a known start (WAVE, EXE, XML, MDX, BLP).
+    pub fn block_keys(&self, index: u32) -> Vec<u32> {
+        let Some(block) = self.block_table.get(index as usize) else { return Vec::new() };
+        let Ok(raw) = self.read_raw_start(block, 8) else { return Vec::new() };
+        let compressed = block.flags & (MPQ_FILE_COMPRESS | MPQ_FILE_IMPLODE) != 0;
+        let mut keys = Vec::new();
+        if compressed && block.flags & MPQ_FILE_SINGLE_UNIT == 0 {
+            let sectors = block.file_size.div_ceil(self.sector_size);
+            let entries = sectors + 1 + u32::from(block.flags & MPQ_FILE_SECTOR_CRC != 0);
+            for extra in 0..4 {
+                if let Some(k) = crate::crypto::detect_file_key_by_sector_size(&raw, self.sector_size, entries * 4 + extra) {
+                    keys.push(k);
+                }
+            }
+        } else {
+            keys.extend(crate::crypto::detect_file_key_by_content(&raw, self.sector_size, block.file_size));
+            for (d0, d1) in [(0x584C_444D, 0x5352_4556), (0x3150_4C42, 0), (0x3150_4C42, 1)] {
+                keys.extend(crate::crypto::detect_file_key_by_known_content(&raw, d0, d1));
+            }
+        }
+        keys.dedup();
+        keys
+    }
+
+    /// The first `n` bytes of a block's data as stored.
+    fn read_raw_start(&self, block: &MpqBlock, n: usize) -> MpqResult<Vec<u8>> {
+        let mut reader = BufReader::new(File::open(&self.path)?);
+        reader.seek(SeekFrom::Start(self.mpq_offset + block.file_pos as u64))?;
+        let mut buf = vec![0u8; n];
+        reader.read_exact(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// A map's `HM3W` header before its archive: what the game shows of
+    /// the map in its lobby (its name, flags and players) without reading
+    /// its files. `None` without one.
+    pub fn map_header(&self) -> Option<MapHeader> {
+        let mut head = vec![0u8; 512.min(self.mpq_offset as usize)];
+        let mut file = File::open(&self.path).ok()?;
+        file.read_exact(&mut head).ok()?;
+        MapHeader::parse(&head)
+    }
+
     /// Read and parse the internal (listfile).
     ///
     /// Line by line: a line that isn't UTF-8 is skipped, not the whole
@@ -381,28 +492,8 @@ impl MpqArchive {
         };
 
         if info.is_none() {
-            let (block_index, block) =
-                find_file_entry(&self.hash_table, &self.block_table, filename, 0)?;
-
-            // Calculate offset
-            let hi_offset = if (block_index as usize) < self.hi_block_table.len() {
-                self.hi_block_table[block_index as usize] as u64
-            } else {
-                0
-            };
-            let offset = self.mpq_offset + (hi_offset << 32) + (block.file_pos as u64);
-
-            info = Some(FileInfo {
-                name: filename.to_string(),
-                offset,
-                compressed_size: block.compressed_size,
-                file_size: block.file_size,
-                flags: block.flags,
-                block_index,
-                crc32: 0,
-                file_time: 0,
-                md5: [0; 16],
-            });
+            let (block_index, _) = find_file_entry(&self.hash_table, &self.block_table, filename, 0)?;
+            info = self.block_info(block_index, filename);
         }
 
         if let Some(ref mut info) = info {
@@ -728,4 +819,34 @@ fn read_mpq_header<R: Read + Seek>(reader: &mut R) -> MpqResult<MpqHeader> {
     }
 
     Ok(header)
+}
+
+/// A map's `HM3W` header (the 512 bytes before its archive): what the
+/// game's lobby shows of it. The rest of the map's info (`war3map.w3i`)
+/// the game reads only when the map is started, and its players and
+/// forces as its script's `config` sets them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapHeader {
+    /// The map's name, as the lobby lists it (may be a `TRIGSTR_`).
+    pub name: String,
+    /// The map's flags (`war3map.w3i`'s: hidden minimap, melee, ...).
+    pub flags: u32,
+    /// The players the lobby offers.
+    pub players: u32,
+}
+
+impl MapHeader {
+    /// The header at the start of `head`, if it's one.
+    pub fn parse(head: &[u8]) -> Option<MapHeader> {
+        if head.len() < 9 || &head[..4] != b"HM3W" {
+            return None;
+        }
+        let end = 8 + head[8..].iter().position(|b| *b == 0)?;
+        let u32_at = |at: usize| head.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        Some(MapHeader {
+            name: String::from_utf8_lossy(&head[8..end]).into_owned(),
+            flags: u32_at(end + 1)?,
+            players: u32_at(end + 5)?,
+        })
+    }
 }

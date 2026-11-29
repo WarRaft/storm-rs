@@ -5,6 +5,7 @@ pub mod create;
 pub mod files;
 pub mod het_bet;
 pub mod layers;
+pub mod names;
 pub mod open;
 pub mod patch;
 pub mod tables;

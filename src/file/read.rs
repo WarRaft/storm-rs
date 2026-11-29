@@ -16,7 +16,19 @@ pub fn read_file<R: Read + Seek>(
     archive: &MpqArchive,
     file_info: &FileInfo,
 ) -> MpqResult<Vec<u8>> {
+    read_file_keyed(reader, archive, file_info, None)
+}
+
+/// [`read_file`], an encrypted file's key `key` when given (a file whose
+/// name isn't known: its key found from its data), else its name's.
+pub fn read_file_keyed<R: Read + Seek>(
+    reader: &mut R,
+    archive: &MpqArchive,
+    file_info: &FileInfo,
+    key: Option<u32>,
+) -> MpqResult<Vec<u8>> {
     let flags = file_info.flags;
+    let key = key.unwrap_or_else(|| calculate_file_key(&file_info.name, file_info.offset - archive.mpq_offset, file_info.file_size, flags));
 
     // Deleted file
     if (flags & MPQ_FILE_DELETE_MARKER) != 0 {
@@ -25,18 +37,18 @@ pub fn read_file<R: Read + Seek>(
 
     // Single unit file (not split into sectors)
     if (flags & MPQ_FILE_SINGLE_UNIT) != 0 {
-        return read_file_single_unit(reader, archive, file_info);
+        return read_file_single_unit(reader, archive, file_info, key);
     }
 
     // Uncompressed file (no compression flags) - read as single unit
     // These files don't have sector offset tables
     let is_compressed = (flags & (MPQ_FILE_COMPRESS | MPQ_FILE_IMPLODE)) != 0;
     if !is_compressed {
-        return read_file_single_unit(reader, archive, file_info);
+        return read_file_single_unit(reader, archive, file_info, key);
     }
 
     // Sector-based file
-    read_file_sectored(reader, archive, file_info)
+    read_file_sectored(reader, archive, file_info, key)
 }
 
 /// Read a single-unit file (entire file compressed as one block).
@@ -44,6 +56,7 @@ fn read_file_single_unit<R: Read + Seek>(
     reader: &mut R,
     archive: &MpqArchive,
     file_info: &FileInfo,
+    file_key: u32,
 ) -> MpqResult<Vec<u8>> {
     let flags = file_info.flags;
     let compressed_size = file_info.compressed_size as usize;
@@ -58,12 +71,6 @@ fn read_file_single_unit<R: Read + Seek>(
 
     // Decrypt if needed
     if (flags & MPQ_FILE_ENCRYPTED) != 0 {
-        let file_key = calculate_file_key(
-            &file_info.name,
-            file_info.offset - archive.mpq_offset,
-            file_info.file_size,
-            flags,
-        );
         // An uncompressed one in sectors: each with its own key.
         crypt_file_data(&mut raw_data, file_key, archive.sector_size, flags & MPQ_FILE_SINGLE_UNIT != 0, true);
     }
@@ -81,6 +88,7 @@ fn read_file_sectored<R: Read + Seek>(
     reader: &mut R,
     archive: &MpqArchive,
     file_info: &FileInfo,
+    key: u32,
 ) -> MpqResult<Vec<u8>> {
     let flags = file_info.flags;
     let file_size = file_info.file_size as usize;
@@ -90,22 +98,13 @@ fn read_file_sectored<R: Read + Seek>(
     let num_sectors = file_size.div_ceil(sector_size);
 
     // Read sector offset table
-    let sector_offsets = read_sector_offsets(reader, archive, file_info, num_sectors)?;
+    let sector_offsets = read_sector_offsets(reader, file_info, num_sectors, key)?;
 
     // Allocate output buffer
     let mut output = Vec::with_capacity(file_size);
 
     // Calculate file key if encrypted
-    let file_key = if (flags & MPQ_FILE_ENCRYPTED) != 0 {
-        calculate_file_key(
-            &file_info.name,
-            file_info.offset - archive.mpq_offset,
-            file_info.file_size,
-            flags,
-        )
-    } else {
-        0
-    };
+    let file_key = if (flags & MPQ_FILE_ENCRYPTED) != 0 { key } else { 0 };
 
     // Read each sector
     for i in 0..num_sectors {
@@ -154,9 +153,9 @@ fn read_file_sectored<R: Read + Seek>(
 /// Read the sector offset table.
 fn read_sector_offsets<R: Read + Seek>(
     reader: &mut R,
-    archive: &MpqArchive,
     file_info: &FileInfo,
     num_sectors: usize,
+    file_key: u32,
 ) -> MpqResult<Vec<u32>> {
     let flags = file_info.flags;
 
@@ -176,12 +175,6 @@ fn read_sector_offsets<R: Read + Seek>(
 
     // Decrypt if needed
     if (flags & MPQ_FILE_ENCRYPTED) != 0 {
-        let file_key = calculate_file_key(
-            &file_info.name,
-            file_info.offset - archive.mpq_offset,
-            file_info.file_size,
-            flags,
-        );
         // Sector offset table is encrypted with key - 1
         decrypt_block(&mut offset_data, file_key.wrapping_sub(1));
     }
