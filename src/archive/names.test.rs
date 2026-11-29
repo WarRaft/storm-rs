@@ -79,5 +79,13 @@ fn a_map_without_a_listfile_gets_its_names_back() {
     let names: Vec<&str> = r.names.keys().map(|s| s.as_str()).filter(|n| !n.starts_with('(')).collect();
     assert_eq!(names, ["Units\\Known.txt", "war3map.j", "war3mapImported\\Fire.mdx", "war3mapImported\\Skin.blp"]);
     assert_eq!(r.unnamed.len(), 1, "Units\\Hidden.txt has no name");
+    // Written back as its (listfile): read as any archive's.
+    drop(a);
+    let mut w = crate::archive::MpqArchiveWriter::open(&path).unwrap();
+    w.set_listfile(&r.names.keys().cloned().collect::<Vec<_>>());
+    w.finish().unwrap();
+    let a = MpqArchive::open(&path).unwrap();
+    assert!(a.known_filenames.contains("war3mapImported\\Skin.blp"), "{:?}", a.known_filenames);
+    assert_eq!(a.read_file("war3mapImported\\Skin.blp").unwrap(), b"BLP1 the skin");
     let _ = std::fs::remove_dir_all(&dir);
 }

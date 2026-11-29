@@ -90,6 +90,9 @@ pub struct MpqArchiveWriter {
     file_metadata: HashMap<String, FileMetadata>,
     /// Cached content of (listfile)
     listfile_content: Vec<u8>,
+    /// The `(listfile)` was set ([`MpqArchiveWriter::set_listfile`]): it's
+    /// written on finish even with no file added or removed.
+    listfile_set: bool,
     /// Cached content of (attributes)
     attributes_content: Vec<u8>,
     /// Whether to sign the archive with a weak signature on close
@@ -157,6 +160,7 @@ impl MpqArchiveWriter {
             deleted_files: Vec::new(),
             file_metadata: HashMap::new(),
             listfile_content,
+            listfile_set: false,
             attributes_content,
             sign_weak: false,
             initial_block_count,
@@ -165,6 +169,14 @@ impl MpqArchiveWriter {
     }
 
     /// Add a file to the archive.
+    /// The archive's `(listfile)` made `names`, a name per line (the names
+    /// of its files found again: `archive::names`), with the names of the
+    /// files added since; written on [`finish`](Self::finish).
+    pub fn set_listfile(&mut self, names: &[String]) {
+        self.listfile_content = names.iter().flat_map(|n| [n.as_bytes(), b"\r\n"]).flatten().copied().collect();
+        self.listfile_set = true;
+    }
+
     pub fn add_file(&mut self, name: &str, data: &[u8], options: &AddFileOptions) -> MpqResult<()> {
         self.add_file_raw(name, data, options)?;
         self.new_files.push(name.to_string());
@@ -789,7 +801,7 @@ impl MpqArchiveWriter {
     /// Finalize and close the archive.
     pub fn finish(mut self) -> MpqResult<()> {
         // Update (listfile) and (attributes) if we added new files or deleted files
-        if !self.new_files.is_empty() || !self.deleted_files.is_empty() {
+        if !self.new_files.is_empty() || !self.deleted_files.is_empty() || self.listfile_set {
             self.update_internal_files()?;
 
             // Invalidate (signature) file if it exists, as the archive content has changed
@@ -1261,6 +1273,7 @@ mod tests {
             deleted_files: Vec::new(),
             file_metadata: HashMap::new(),
             listfile_content: Vec::new(),
+            listfile_set: false,
             attributes_content: Vec::new(),
             sign_weak: false,
             initial_block_count: 0,
@@ -1305,6 +1318,7 @@ mod tests {
             deleted_files: Vec::new(),
             file_metadata: HashMap::new(),
             listfile_content: Vec::new(),
+            listfile_set: false,
             attributes_content: Vec::new(),
             sign_weak: false,
             initial_block_count: 0,
@@ -1333,6 +1347,7 @@ mod tests {
             deleted_files: Vec::new(),
             file_metadata: HashMap::new(),
             listfile_content: Vec::new(),
+            listfile_set: false,
             attributes_content: Vec::new(),
             sign_weak: false,
             initial_block_count: 0,
