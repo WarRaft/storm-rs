@@ -198,18 +198,21 @@ the same names read by both, compared by MD5) and against Waric's Storm
      table or its content (`detect_sector_keys`, `detect_content_key`).
 2. **W3XE** (`w3xe.py`): the Reforged campaigns' maps, the whole archive
    in AES-256-CCM under an xorshift32 layer, read as the game reads them.
-3. **Names** (`mpqnames.py`, `new_names.py`): the names of a map without
+3. [x] **Names** (`mpqnames.py`; `archive::names::recover`): the names of a map without
    a `(listfile)`, from what its files mention (paths in text, a model's
    textures, an SLK's folder), their variants (a disabled icon's twin,
    numbered files, folders crossed with names) and a shared list of names
-   (the Doctor's `names.npz`: ours as a listfile of its own), each checked
-   by the file it opens.
+   (the caller's: wc3-rs gives the game's listfile), each checked by the
+   file it opens. On the 16 maps of `../maps` it leaves as many files
+   nameless as the Doctor or fewer, 5 to 20 times faster
+   (`examples/recover_names`); the Doctor's `names/learned.txt` adds none
+   there. Written back with `MpqArchiveWriter::set_listfile`.
 4. **Writing** (`mpq_rebuild.py`, `mpqadd.py`, `mpqreplace.py`,
    `mpqpatch.py`, `mpq_recompress.py`): a clean archive of a set of
    files, files added and replaced (in place when they fit), many at once,
    sectors compressed with the best deflate (zopfli).
 5. **A map's name in the game's list** (`hm3w_names.py`): the `HM3W`
-   header read and written.
+   header [x] read (`MpqArchive::map_header`), [ ] written.
 6. **Imports the editor drops or the game never loads** (`import_lint.py`):
    a lint of `war3map.imp` (in wc3-rs).
 
