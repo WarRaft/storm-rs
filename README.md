@@ -168,3 +168,53 @@ This project is a Rust port of [StormLib](https://github.com/ladislav-zezula/Sto
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+
+## Roadmap: what Devo's Map Doctor reads
+
+[Devo's Map Doctor](https://github.com/devoltzz/devos-map-doctor)'s
+`doctor/mpq` reads protected maps as the game does, finds their files'
+names and writes archives. Everything of it the game itself does comes
+here, by one rule: **what the game reads, this reads, the way the game
+reads it** (no repairing an archive to read it). Each rule is checked
+against the Doctor's reader on a corpus of maps (`examples/dump_names`:
+the same names read by both, compared by MD5) and against Waric's Storm
+(`../Waric/common/mpq.c`).
+
+1. **Reading as the game** (`mpqread.py`, what `mpqdoctor.py` and
+   `sprotect_fix.py` know of protectors' tricks):
+   - [x] a file's hash entry: the probe chain to its first free entry,
+     the last neutral entry of a name (`get_hash_entry`);
+   - [ ] the header found at any 512-byte boundary, its size and the
+     tables' counts as the game masks them (`& 0x0FFFFFFF`), table
+     positions wrapping at 32 bits, block flags masked to what Warcraft
+     III knows;
+   - [ ] a file's stored size the game doesn't use (uncompressed files),
+     a sector table ending before it (the slack not read);
+   - [ ] sector compression as the game takes it: a sector as long as
+     its size stored as it is, the masks of chains (sparse after zlib or
+     bzip2, the sound ones), an imploded sector without a mask;
+   - [ ] SProtect's scrambled tables;
+   - [ ] the key of an encrypted file without a name, from its sector
+     table or its content (`detect_sector_keys`, `detect_content_key`).
+2. **W3XE** (`w3xe.py`): the Reforged campaigns' maps, the whole archive
+   in AES-256-CCM under an xorshift32 layer, read as the game reads them.
+3. **Names** (`mpqnames.py`, `new_names.py`): the names of a map without
+   a `(listfile)`, from what its files mention (paths in text, a model's
+   textures, an SLK's folder), their variants (a disabled icon's twin,
+   numbered files, folders crossed with names) and a shared list of names
+   (the Doctor's `names.npz`: ours as a listfile of its own), each checked
+   by the file it opens.
+4. **Writing** (`mpq_rebuild.py`, `mpqadd.py`, `mpqreplace.py`,
+   `mpqpatch.py`, `mpq_recompress.py`): a clean archive of a set of
+   files, files added and replaced (in place when they fit), many at once,
+   sectors compressed with the best deflate (zopfli).
+5. **A map's name in the game's list** (`hm3w_names.py`): the `HM3W`
+   header read and written.
+6. **Imports the editor drops or the game never loads** (`import_lint.py`):
+   a lint of `war3map.imp` (in wc3-rs).
+
+Left out, as the game doesn't read them or they aren't the game's: the
+KK and xmload platforms' containers (`kk_*.py`, `xm_*.py`), W3Protect's
+script strings (`w3protect.py`), rebuilding an archive whose tables the
+game can't read (`carver.py`, `ntfs_undo.py`, `mpqdoctor.fix`), and
+StormLib as a second reader (`stormlib_dll.py`).
