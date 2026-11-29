@@ -12,7 +12,15 @@ fn main() {
             continue;
         };
         let t = std::time::Instant::now();
-        let r = recover(&a, &dictionary);
+        let mut r = recover(&a, &dictionary);
+        if std::env::var("DEEP").is_ok() {
+            let t = std::time::Instant::now();
+            let more = storm_rs::archive::names::deep(&a, &r.names);
+            eprintln!("deep: +{} in {:.1}s {:?}", more.len(), t.elapsed().as_secs_f32(), more.keys().take(5).collect::<Vec<_>>());
+            let blocks: std::collections::HashSet<u32> = more.values().copied().collect();
+            r.unnamed.retain(|b| !blocks.contains(b));
+            r.names.extend(more);
+        }
         let blocks = a.pointed_blocks().len();
         let named = r.names.values().collect::<std::collections::HashSet<_>>().len();
         if std::env::var("NAMES").is_ok() {

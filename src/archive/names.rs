@@ -48,6 +48,106 @@ pub fn recover(archive: &MpqArchive, dictionary: &[String]) -> Recovered {
     Recovered { names: finder.named.into_iter().collect(), unnamed }
 }
 
+/// The deep search, after [`recover`] (`names`: what it found): every
+/// string the map's named files hold (a script's or a text's literals,
+/// the texts of its binary files between NULs), as it is, under
+/// `war3mapImported\` and with every extension a file of a map may have
+/// in place of its own, tried against the files still without a name. A
+/// path built by the script (`"Units\\" + s + ".mdx"`) or hidden by it
+/// isn't found so: nothing in the files spells it. The names found (name
+/// → block).
+pub fn deep(archive: &MpqArchive, names: &BTreeMap<String, u32>) -> BTreeMap<String, u32> {
+    let mut finder = Finder::new(archive);
+    for (n, b) in names {
+        finder.accept(n, *b);
+    }
+    let mut strings = BTreeSet::new();
+    for (n, b) in names {
+        let ext = split_ext(n).1.to_ascii_lowercase();
+        let text = TEXT_EXTS.contains(&ext.as_str()) || [".wts", ".wct"].contains(&ext.as_str());
+        let binary = MINED_EXTS.contains(&ext.as_str()) && !text && ![".mdx", ".mdl"].contains(&ext.as_str());
+        if !text && !binary {
+            continue;
+        }
+        let Ok(d) = archive.read_block(*b, Some(n)) else { continue };
+        if text {
+            strings.extend(literals(&d));
+        } else {
+            for s in d.split(|c| *c == 0) {
+                if (3..200).contains(&s.len()) && s.iter().all(|c| (0x20..0x7f).contains(c)) {
+                    strings.insert(latin1(s));
+                }
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for s in &strings {
+        let s = s.replace('/', "\\");
+        let s = s.trim();
+        if s.is_empty() {
+            continue;
+        }
+        for base in [s.to_string(), format!("war3mapImported\\{s}")] {
+            let root = split_ext(&base).0.to_string();
+            candidates.push(base);
+            candidates.extend(ANY_EXTS.iter().map(|e| format!("{root}.{e}")));
+        }
+    }
+    let found = finder.try_names(&candidates, true);
+    found.into_iter().map(|n| {
+        let b = finder.named[&n];
+        (n, b)
+    }).collect()
+}
+
+/// A text's string literals (`"..."`, `\\` read as `\`).
+fn literals(data: &[u8]) -> Vec<String> {
+    let text = latin1(data);
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut lit = String::new();
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        lit.push(if next == '\\' || next == '"' { next } else { c });
+                        if next != '\\' && next != '"' {
+                            lit.push(next);
+                        }
+                    }
+                }
+                '\n' => break,
+                _ => lit.push(c),
+            }
+            if lit.len() > 200 {
+                break;
+            }
+        }
+        if closed && !lit.is_empty() && lit.len() <= 200 {
+            out.push(lit);
+        }
+    }
+    out
+}
+
+/// Every extension a file of a map may have (the Doctor's list).
+const ANY_EXTS: &[&str] = &[
+    "mdx", "mdl", "blp", "tga", "dds", "jpg", "jpeg", "png", "gif", "bmp", "psd", "ico", "tif", "tiff", "webp", "wav", "mp3", "flac", "ogg", "mid", "midi", "dls", "aif", "aiff", "avi",
+    "ttf", "otf", "fnt", "woff", "j", "ai", "lua", "txt", "slk", "fdf", "toc", "pld", "wts", "wai", "ini", "html", "htm", "xml", "json", "csv", "js", "css", "md", "cfg", "log", "lst", "ts",
+    "w3a", "w3b", "w3c", "w3d", "w3e", "w3f", "w3g", "w3h", "w3i", "w3l", "w3m", "w3n", "w3o", "w3q", "w3r", "w3s", "w3t", "w3u", "w3x", "w3z", "w3grp", "wct", "wtg", "wpm", "doo",
+    "mmp", "shd", "imp", "mpq", "frag", "vert", "material", "mrf", "ifl", "flt", "m3d", "exe", "dll", "asi", "mix", "bin", "dat", "db", "jc", "key", "sign", "gid", "ccd", "ax", "b00",
+    "bak", "cmd", "clh", "exp", "jx", "lnk", "pkg", "was", "xlsx", "3ds", "xxx", "iniconfig", "manifest", "zip", "rar", "7z",
+];
+
 /// The files every map has, looked for first.
 pub const BASE_NAMES: &[&str] = &[
     "war3map.j", "war3map.lua", "war3map.w3i", "war3map.wts", "war3map.wtg", "war3map.wct", "war3map.w3e",

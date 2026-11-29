@@ -89,3 +89,28 @@ fn a_map_without_a_listfile_gets_its_names_back() {
     assert_eq!(a.read_file("war3mapImported\\Skin.blp").unwrap(), b"BLP1 the skin");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn literals_of_a_script() {
+    assert_eq!(literals(b"call F(\"a\\\\b\", \"say \\\"hi\\\"\")\nset s = \"unclosed\nset t = \"x\""), ["a\\b", "say \"hi\"", "x"]);
+}
+
+#[test]
+fn the_deep_search_tries_every_string_with_every_extension() {
+    let dir = std::env::temp_dir().join(format!("storm-deep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("m.w3x");
+    // The script names a model by its name alone, the extension added by code.
+    MpqArchiveBuilder::new(&path)
+        .options(crate::archive::MpqCreateOptions::default().create_listfile(false))
+        .add_file("war3map.j", b"function main takes nothing returns nothing\ncall F(\"Hero\" + EXT)\nendfunction\n".to_vec())
+        .add_file("war3mapImported\\Hero.mdx", b"MDLX the hero".to_vec())
+        .build()
+        .unwrap();
+    let a = MpqArchive::open(&path).unwrap();
+    let r = recover(&a, &[]);
+    assert_eq!(r.unnamed.len(), 1);
+    let more = deep(&a, &r.names);
+    assert_eq!(more.keys().collect::<Vec<_>>(), ["war3mapImported\\Hero.mdx"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
