@@ -20,6 +20,7 @@ Cargo.lock
 /tools
 *.mpq
 *.bin
+!src/compression/data/*.bin
 *.txt
 !src/**/*.txt
 !examples/**/*.txt

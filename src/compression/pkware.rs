@@ -449,10 +449,12 @@ impl<'a> DcmpState<'a> {
                     return CMP_ABORT;
                 }
 
-                // Copy from history
-                let source_pos = self.output_pos - minus_dist as usize;
-                for i in 0..rep_length as usize {
-                    let byte = self.out_buff[source_pos + i];
+                // Copy from history: each byte from `minus_dist` back of
+                // where it goes, so a flush in the middle of the copy (the
+                // buffer moved 0x1000 down) doesn't leave the source behind:
+                // left there, a distance past 0x1000 read bytes just written.
+                for _ in 0..rep_length as usize {
+                    let byte = self.out_buff[self.output_pos - minus_dist as usize];
                     self.out_buff[self.output_pos] = byte;
                     self.output_pos += 1;
 
@@ -626,6 +628,19 @@ pub fn implode(input: &[u8], compression_type: u8, dict_size: u32) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explode_repetition_across_a_flush() {
+        // A protected map's (attributes): a 4 KB dictionary, and a
+        // repetition 4097 bytes back (one more than the dictionary) that
+        // crosses the moment the output is flushed and the buffer moved
+        // down 0x1000. Read with the source left where it was, it was
+        // wrong from byte 4106 on. The CRC is what the game's Storm reads.
+        let sector = include_bytes!("data/explode-distance-4097.bin");
+        let out = explode(&sector[1..], 5528).unwrap();
+        assert_eq!(out.len(), 5528);
+        assert_eq!(crc32fast::hash(&out), 0xd547_3846);
+    }
 
     #[test]
     fn test_explode_too_short() {
