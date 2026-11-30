@@ -2,7 +2,7 @@
 name = "storm-rs"
 version = "0.1.0"
 edition = "2024"
-authors = ["phphacker <phphackerr@gmail.com>", "nazarpunk"]
+authors = ["phphacker <phphackerr@gmail.com>", "Claude <noreply@anthropic.com>"]
 description = "A pure Rust implementation of StormLib for reading MPQ archives."
 repository = "https://github.com/WarRaft/storm-rs"
 license = "MIT"
