@@ -5,9 +5,13 @@
 //! `War3xLocal.mpq`, `War3Patch.mpq`, and a loose file in its folder wins
 //! over all of them.
 //!
-//! More layers go on top with [`Layers::push`]: a folder, or an archive
-//! (a map), each over everything before it; a map's files over the
-//! game's, the way the game loads a map.
+//! More layers go on top with [`Layers::push`]: a folder, an archive (a
+//! map), or a single file (under its own name: a `(listfile)` naming a
+//! map's files below it), each over everything before it; a map's files
+//! over the game's, the way the game loads a map.
+//!
+//! Names ([`Layers::names`]) are what each layer has, and what every
+//! `(listfile)` among them names: an archive's own, a folder's, a file's.
 //!
 //! A file is named the way an archive names it, `Units\UnitData.slk`; `/`
 //! works too, and on disk any case matches.
@@ -46,6 +50,8 @@ pub trait Store: std::fmt::Debug + Send + Sync {
 enum Layer {
     Archive(Box<MpqArchive>),
     Folder(PathBuf),
+    /// One file, under its own name.
+    File(PathBuf),
     Store(Box<dyn Store>),
 }
 
@@ -94,16 +100,22 @@ impl Layers {
         (out, errors)
     }
 
-    /// Puts `path` on top of the layers: a folder as it is, a file as an
-    /// archive (a map: `.w3x`, `.w3m`, any MPQ). Fails, adding nothing,
-    /// when it's neither or the archive can't be opened.
+    /// Puts `path` on top of the layers: a folder as it is, an archive (a
+    /// map: `.w3x`, `.w3m`, `.mpq`) opened, any other file as itself,
+    /// under its own name. Fails, adding nothing, when it isn't there or
+    /// the archive can't be opened.
     pub fn push(&mut self, path: &Path) -> Result<(), String> {
         if path.is_dir() {
             self.layers.push(Layer::Folder(path.to_path_buf()));
             return Ok(());
         }
         if !path.is_file() {
-            return Err(format!("{}: no such folder or archive", path.display()));
+            return Err(format!("{}: no such folder or file", path.display()));
+        }
+        let archive_ext = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["w3x", "w3m", "mpq", "w3n"].iter().any(|a| e.eq_ignore_ascii_case(a)));
+        if !archive_ext {
+            self.layers.push(Layer::File(path.to_path_buf()));
+            return Ok(());
         }
         let archive = MpqArchive::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.layers.push(Layer::Archive(Box::new(archive)));
@@ -148,10 +160,20 @@ impl Layers {
             let names = match layer {
                 Layer::Archive(a) => a.list_files(),
                 Layer::Folder(dir) => walk(dir),
+                Layer::File(path) => file_name(path).into_iter().collect(),
                 Layer::Store(f) => f.names(),
             };
             for n in names {
                 seen.entry(n.to_ascii_lowercase()).or_insert(n);
+            }
+        }
+        // What every `(listfile)` names, each layer's copy: a map's files
+        // a listfile beside it knows that its own doesn't.
+        for i in self.holders(LISTFILE) {
+            for bytes in self.copies_in(i, LISTFILE) {
+                for n in String::from_utf8_lossy(&bytes).lines().filter_map(|l| clean_name(l.trim())) {
+                    seen.entry(n.to_ascii_lowercase()).or_insert(n);
+                }
             }
         }
         let mut out: Vec<String> = seen.into_values().collect();
@@ -192,6 +214,7 @@ impl Layer {
         match self {
             Layer::Archive(a) => a.has_file(name).then(|| Source::Archive(PathBuf::from(&a.path))),
             Layer::Folder(dir) => find_file(dir, name).map(Source::File),
+            Layer::File(path) => file_name(path).filter(|n| n.eq_ignore_ascii_case(name)).map(|_| Source::File(path.clone())),
             Layer::Store(f) => f.find(name),
         }
     }
@@ -211,12 +234,24 @@ impl Layer {
                 let data = std::fs::read(&path).ok()?;
                 Some((data, Source::File(path)))
             }
+            Layer::File(path) => {
+                file_name(path).filter(|n| n.eq_ignore_ascii_case(name))?;
+                Some((std::fs::read(path).ok()?, Source::File(path.clone())))
+            }
             Layer::Store(f) => {
                 let source = f.find(name)?;
                 Some((f.read(name)?, source))
             }
         }
     }
+}
+
+/// An archive's list of its files' names.
+const LISTFILE: &str = "(listfile)";
+
+/// A file layer's name: the file's own.
+fn file_name(path: &Path) -> Option<String> {
+    path.file_name().map(|n| n.to_string_lossy().into_owned())
 }
 
 /// The files under `dir`, `\`-separated from it.
@@ -349,6 +384,34 @@ mod tests {
         assert!(layers.push(&dir.join("none")).unwrap_err().contains("no such folder"));
         std::fs::write(dir.join("junk.w3x"), "no").unwrap();
         assert!(layers.push(&dir.join("junk.w3x")).is_err());
+    }
+
+    /// A file pushed is a layer of itself, under its name; what every
+    /// `(listfile)` names is among the names.
+    #[test]
+    fn a_file_a_layer_and_every_listfile_named() {
+        let dir = std::env::temp_dir().join(format!("storm-layers-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("root")).unwrap();
+        MpqArchiveBuilder::new(dir.join("map.w3x")).add_file("a.txt", b"map".to_vec()).build().unwrap();
+        std::fs::write(dir.join("(listfile)"), "Units\\hidden.mdx\r\nwar3map.j\r\n").unwrap();
+        std::fs::write(dir.join("root").join("(listfile)"), "Doodads/x.mdx\n").unwrap();
+        let mut layers = Layers::default();
+        layers.push(&dir.join("map.w3x")).unwrap();
+        layers.push(&dir.join("(listfile)")).unwrap();
+        layers.push(&dir.join("root")).unwrap();
+        assert_eq!(layers.find("(LISTFILE)"), Some(Source::File(dir.join("root").join("(listfile)"))));
+        assert_eq!(layers.holders("(listfile)"), vec![0, 1, 2]);
+        assert_eq!(layers.read_in(1, "(listfile)").unwrap().1, Source::File(dir.join("(listfile)")));
+        let names = layers.names();
+        for n in ["a.txt", "Units\\hidden.mdx", "war3map.j", "Doodads\\x.mdx"] {
+            assert!(names.iter().any(|m| m == n), "{n} in {names:?}");
+        }
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        layers.push(&dir.join("notes.txt")).unwrap();
+        assert_eq!(layers.read("NOTES.TXT").unwrap().0, b"x");
+        assert_eq!(layers.read("root\\notes.txt"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A store of another kind over a folder: it wins where it has a file.
