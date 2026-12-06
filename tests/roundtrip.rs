@@ -76,3 +76,29 @@ fn a_file_in_one_unit() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An archive inside another's file (at no 512-byte boundary, after an
+/// archive of its own) opened where it is.
+#[test]
+fn an_archive_where_it_is() {
+    let dir = std::env::temp_dir().join(format!("storm-at-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (outer, inner, both) = (dir.join("outer.mpq"), dir.join("inner.mpq"), dir.join("both.mpq"));
+    let data: Vec<u8> = (0..30_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+    MpqArchiveBuilder::new(&outer).add_file("outer.txt", b"outer".to_vec()).build().unwrap();
+    MpqArchiveBuilder::new(&inner)
+        .add_file_with_flags("war3map.j", data.clone(), MPQ_FILE_EXISTS | MPQ_FILE_COMPRESS | MPQ_FILE_ENCRYPTED)
+        .build()
+        .unwrap();
+    let mut file = std::fs::read(&outer).unwrap();
+    file.extend_from_slice(&[0; 0x33]);
+    let at = file.len() as u64;
+    file.extend(std::fs::read(&inner).unwrap());
+    std::fs::write(&both, &file).unwrap();
+    assert_eq!(MpqArchive::open(&both).unwrap().read_file("outer.txt").unwrap(), b"outer");
+    let a = MpqArchive::open_at(&both, at).unwrap();
+    assert_eq!(a.mpq_offset, at);
+    assert_eq!(a.read_file("war3map.j").unwrap(), data);
+    assert!(MpqArchive::open_at(&both, at + 1).is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}

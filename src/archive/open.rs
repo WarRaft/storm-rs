@@ -52,12 +52,35 @@ pub struct MpqArchive {
 impl MpqArchive {
     /// Open an MPQ archive from a file path.
     pub fn open<P: AsRef<Path>>(path: P) -> MpqResult<Self> {
+        Self::open_where(path, None)
+    }
+
+    /// Open the MPQ archive whose header is at `mpq_offset` in the file: one
+    /// in another's file (Warcraft III's War3.mpq holds others, which its
+    /// Storm opens there), or any not the first in its file.
+    pub fn open_at<P: AsRef<Path>>(path: P, mpq_offset: u64) -> MpqResult<Self> {
+        Self::open_where(path, Some(mpq_offset))
+    }
+
+    fn open_where<P: AsRef<Path>>(path: P, at: Option<u64>) -> MpqResult<Self> {
         let path_str = path.as_ref().to_string_lossy().to_string();
         let file = File::open(&path)?;
         let mut reader = BufReader::new(file);
 
         // Search for MPQ header
-        let (mpq_offset, header) = find_mpq_header(&mut reader)?;
+        let (mpq_offset, header) = match at {
+            None => find_mpq_header(&mut reader)?,
+            Some(at) => {
+                reader.seek(SeekFrom::Start(at))?;
+                let mut id = [0u8; 4];
+                reader.read_exact(&mut id)?;
+                if u32::from_le_bytes(id) != ID_MPQ {
+                    return Err(MpqError::InvalidArchive);
+                }
+                reader.seek(SeekFrom::Start(at))?;
+                (at, read_mpq_header(&mut reader)?)
+            }
+        };
 
         // Read tables
         let hash_table = read_hash_table(&mut reader, &header, mpq_offset)?;
