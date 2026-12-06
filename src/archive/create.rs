@@ -640,7 +640,15 @@ impl MpqArchiveBuilder {
         let key = calculate_file_key(name, *current_pos as u64, data.len() as u32, flags);
 
         let mut final_flags = flags;
-        let final_data = if (flags & MPQ_FILE_COMPRESS) != 0 && !data.is_empty() {
+        let final_data = if (flags & MPQ_FILE_COMPRESS) != 0 && flags & MPQ_FILE_SINGLE_UNIT != 0 && !data.is_empty() {
+            // One unit: compressed whole (stored as is when that isn't smaller).
+            let packed = compress(data, MPQ_COMPRESSION_ZLIB)?;
+            let mut unit = if packed.len() < data.len() { packed } else { data.to_vec() };
+            if encrypted {
+                encrypt_block(&mut unit, key);
+            }
+            unit
+        } else if (flags & MPQ_FILE_COMPRESS) != 0 && !data.is_empty() {
             // A compressed file is stored in sectors, each compressed on its
             // own (or stored as is when that isn't smaller), after a table of
             // sector offsets, the layout readers expect when

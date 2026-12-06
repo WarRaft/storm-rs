@@ -54,3 +54,25 @@ fn a_block_read_with_its_key() {
     assert!(a.read_block_keyed(b, key ^ 1).is_err() || a.read_block_keyed(b, key ^ 1).unwrap() != data);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A file in one unit (compressed whole, encrypted or not) reads back.
+#[test]
+fn a_file_in_one_unit() {
+    let dir = std::env::temp_dir().join(format!("storm-su-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("s.mpq");
+    let big: Vec<u8> = (0..5000u32).map(|i| (i % 13) as u8).collect();
+    let unit = MPQ_FILE_EXISTS | MPQ_FILE_COMPRESS | storm_rs::MPQ_FILE_SINGLE_UNIT;
+    MpqArchiveBuilder::new(&path)
+        .add_file_with_flags("one.blp", big.clone(), unit)
+        .add_file_with_flags("two.blp", big.clone(), unit | MPQ_FILE_ENCRYPTED)
+        .build()
+        .unwrap();
+    let a = MpqArchive::open(&path).unwrap();
+    for name in ["one.blp", "two.blp"] {
+        let b = a.block_of(name).unwrap();
+        assert!(a.block_table[b as usize].compressed_size < 5000, "{name}: compressed whole");
+        assert_eq!(a.read_file(name).unwrap(), big, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
