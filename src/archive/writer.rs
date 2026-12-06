@@ -205,49 +205,45 @@ impl MpqArchiveWriter {
         self.add_file(name, data, &options)
     }
 
-    /// Remove a file from the archive.
-    /// This marks the hash entry as deleted and removes it from the (listfile).
+    /// Remove a file from the archive: every hash entry of its name (a
+    /// protected map often has several: other locales, decoys), marked
+    /// deleted, and its name out of the (listfile).
     /// It does NOT reclaim the space in the archive (requires compaction).
     pub fn remove_file(&mut self, name: &str) -> MpqResult<()> {
         let hash_a = hash_string(name, MPQ_HASH_NAME_A);
         let hash_b = hash_string(name, MPQ_HASH_NAME_B);
         let start_index = hash_string(name, MPQ_HASH_TABLE_INDEX) as usize % self.hash_table.len();
 
+        let mut found = false;
         let mut index = start_index;
         loop {
             let entry = &mut self.hash_table[index];
-
-            if entry.hash_check_a == hash_a
-                && entry.hash_check_b == hash_b
-                && entry.block_index != HASH_ENTRY_DELETED
-            {
-                // Found the file
+            if entry.block_index == HASH_ENTRY_FREE {
+                break;
+            }
+            if entry.hash_check_a == hash_a && entry.hash_check_b == hash_b && entry.block_index != HASH_ENTRY_DELETED {
                 entry.block_index = HASH_ENTRY_DELETED;
                 entry.hash_check_a = 0xFFFFFFFF;
                 entry.hash_check_b = 0xFFFFFFFF;
                 entry.locale = 0xFFFF;
                 entry.platform = 0xFF;
                 entry.flags = 0xFF;
-
-                self.deleted_files.push(name.to_string());
-
-                // Also remove from new_files if it was just added
-                if let Some(pos) = self.new_files.iter().position(|x| x == name) {
-                    self.new_files.remove(pos);
-                }
-
-                return Ok(());
+                found = true;
             }
-
-            if entry.block_index == HASH_ENTRY_FREE {
-                return Err(MpqError::FileNotFound);
-            }
-
             index = (index + 1) % self.hash_table.len();
             if index == start_index {
-                return Err(MpqError::FileNotFound);
+                break;
             }
         }
+        if !found {
+            return Err(MpqError::FileNotFound);
+        }
+        self.deleted_files.push(name.to_string());
+        // Also remove from new_files if it was just added
+        if let Some(pos) = self.new_files.iter().position(|x| x == name) {
+            self.new_files.remove(pos);
+        }
+        Ok(())
     }
 
     /// Rename a file in the archive.
