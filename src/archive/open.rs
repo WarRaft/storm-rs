@@ -385,6 +385,22 @@ impl MpqArchive {
         Err(MpqError::Generic(format!("block {index}: encrypted, and no key found for it without its name")))
     }
 
+    /// Block `index` read with `key` as its file's key (an encrypted
+    /// one's: as a reader that found it by name has it, adjusted by its
+    /// place if the block says so), its size checked.
+    pub fn read_block_keyed(&self, index: u32, key: u32) -> MpqResult<Vec<u8>> {
+        let info = self.block_info(index, "").ok_or(MpqError::FileNotFound)?;
+        if !self.block_table[index as usize].exists() {
+            return Err(MpqError::FileNotFound);
+        }
+        let mut reader = BufReader::new(File::open(&self.path)?);
+        let data = crate::file::read_file_keyed(&mut reader, self, &info, Some(key))?;
+        if data.len() != info.file_size as usize {
+            return Err(MpqError::DecompressionFailed);
+        }
+        Ok(data)
+    }
+
     /// The keys an encrypted block's file may have, found from its data
     /// (StormLib's `DetectFileKey...`): a compressed one in sectors by its
     /// sector offset table (its first entry the table's size, or a few

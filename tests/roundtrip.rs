@@ -33,3 +33,24 @@ fn builder_roundtrip() {
     assert_eq!(a.read_file("empty.j").unwrap(), Vec::<u8>::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A block read with the key its name gives (as the game's reader has it
+/// in its file's handle) is the file read by its name.
+#[test]
+fn a_block_read_with_its_key() {
+    let dir = std::env::temp_dir().join(format!("storm-key-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("k.mpq");
+    let data: Vec<u8> = (0..30_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 11) as u8).collect();
+    MpqArchiveBuilder::new(&path)
+        .add_file_with_flags("war3map.j", data.clone(), MPQ_FILE_EXISTS | MPQ_FILE_COMPRESS | MPQ_FILE_ENCRYPTED)
+        .build()
+        .unwrap();
+    let a = MpqArchive::open(&path).unwrap();
+    let b = a.block_of("war3map.j").unwrap();
+    let block = &a.block_table[b as usize];
+    let key = storm_rs::calculate_file_key("war3map.j", block.file_pos as u64, block.file_size, block.flags);
+    assert_eq!(a.read_block_keyed(b, key).unwrap(), data);
+    assert!(a.read_block_keyed(b, key ^ 1).is_err() || a.read_block_keyed(b, key ^ 1).unwrap() != data);
+    std::fs::remove_dir_all(&dir).ok();
+}
