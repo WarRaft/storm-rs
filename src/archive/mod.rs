@@ -1,5 +1,6 @@
 //! Archive module - handles MPQ archive operations.
 
+pub mod carry;
 pub mod compact;
 pub mod create;
 pub mod files;

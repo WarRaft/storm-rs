@@ -15,6 +15,7 @@ use crate::error::{MpqError, MpqResult};
 use crate::types::{MpqBlock, MpqHash};
 
 use crc32fast::Hasher as Crc32Hasher;
+use std::collections::BTreeMap;
 use md5::{Digest, Md5};
 use std::time::{SystemTime, UNIX_EPOCH};
 /// Entry for a file being added to the archive.
@@ -291,6 +292,10 @@ pub struct MpqArchiveBuilder {
     path: String,
     options: MpqCreateOptions,
     files: Vec<BuilderFileEntry>,
+    /// Files carried as stored (`carry`), after the named ones.
+    raws: Vec<crate::archive::carry::RawFile>,
+    /// What's before the MPQ header (a map's `HM3W` header).
+    prefix: Vec<u8>,
 }
 
 impl MpqArchiveBuilder {
@@ -300,12 +305,30 @@ impl MpqArchiveBuilder {
             path: path.as_ref().to_string_lossy().to_string(),
             options: MpqCreateOptions::default(),
             files: Vec::new(),
+            raws: Vec::new(),
+            prefix: Vec::new(),
         }
     }
 
     /// Set creation options.
     pub fn options(mut self, options: MpqCreateOptions) -> Self {
         self.options = options;
+        self
+    }
+
+    /// What's written before the MPQ header (a map's `HM3W` header, 512
+    /// bytes); the archive's offsets are from its header, as always.
+    pub fn prefix(mut self, bytes: Vec<u8>) -> Self {
+        self.prefix = bytes;
+        self
+    }
+
+    /// A file carried from another archive as it's stored, with no name
+    /// (`carry::unnamed_files`). Its entries are put in the hash table
+    /// from each place its name's start may be at: the table is made big
+    /// enough for them.
+    pub fn add_raw(mut self, file: crate::archive::carry::RawFile) -> Self {
+        self.raws.push(file);
         self
     }
 
@@ -397,16 +420,46 @@ impl MpqArchiveBuilder {
         // 1. Calculate archive parameters
         let reserved_files = if self.options.create_listfile { 1 } else { 0 }
             + if self.options.create_attributes { 1 } else { 0 };
-        let total_files = self.files.len() as u32 + reserved_files;
+        let total_files = self.files.len() as u32 + reserved_files + self.raws.len() as u32;
 
         if self.options.max_file_count < total_files {
             self.options.max_file_count = get_nearest_power_of_two(total_files);
         }
-        let hash_table_size = get_nearest_power_of_two(self.options.max_file_count);
+        let mut hash_table_size = get_nearest_power_of_two(self.options.max_file_count);
+        if !self.raws.is_empty() {
+            if self.options.format_version >= 3 {
+                return Err(MpqError::Generic("files without names can't go in an archive with HET/BET tables".into()));
+            }
+            // At least the tables they came from; a quarter left free.
+            hash_table_size = hash_table_size.max(self.raws.iter().map(|r| r.table).max().unwrap_or(0));
+            let named = (self.files.len() as u64) + reserved_files as u64;
+            // The places of the old tables they take (each entry's run): as
+            // many in each copy of them the new table holds.
+            let mut taken: BTreeMap<u32, Vec<bool>> = BTreeMap::new();
+            for r in &self.raws {
+                let t = taken.entry(r.table).or_insert_with(|| vec![false; r.table as usize]);
+                for (_, starts) in &r.entries {
+                    for &c in starts {
+                        t[c as usize] = true;
+                    }
+                }
+            }
+            loop {
+                let places: u64 = taken.iter().map(|(n, t)| t.iter().filter(|&&b| b).count() as u64 * (hash_table_size / n) as u64).sum();
+                if (named + places) * 4 / 3 <= hash_table_size as u64 {
+                    break;
+                }
+                if hash_table_size >= 1 << 20 {
+                    return Err(MpqError::Generic("the files without names need a hash table too big".into()));
+                }
+                hash_table_size *= 2;
+            }
+        }
 
         // 2. Create file and writer
         let file = File::create(&self.path)?;
         let mut writer = BufWriter::new(file);
+        writer.write_all(&self.prefix)?;
 
         // 3. Write initial header (with placeholders)
         let header_size = HEADER_SIZES[self.options.format_version as usize];
@@ -450,6 +503,40 @@ impl MpqArchiveBuilder {
                 self.options.sector_size,
             )?;
             file_names.push(entry.name.clone());
+        }
+
+        // Files carried as stored.
+        for raw in &self.raws {
+            let mut data = raw.data.clone();
+            let file_pos = current_pos;
+            if let Some((old, old_pos)) = raw.keyed {
+                let base = (old ^ raw.file_size).wrapping_sub(old_pos);
+                let new = base.wrapping_add(file_pos) ^ raw.file_size;
+                let block = MpqBlock { file_pos: old_pos, compressed_size: data.len() as u32, file_size: raw.file_size, flags: raw.flags };
+                crate::archive::compact::rekey(&mut data, &block, self.options.sector_size, old, new)?;
+            }
+            writer.write_all(&data)?;
+            let block_index = block_table.len() as u32;
+            block_table.push(MpqBlock { file_pos, compressed_size: data.len() as u32, file_size: raw.file_size, flags: raw.flags });
+            // In each copy of the old table the new one holds: the entry at
+            // its place, the places before it its name's probe may start at
+            // taken (deleted entries, which a probe passes).
+            let k = hash_table_size / raw.table;
+            for (hash, starts) in &raw.entries {
+                let first = *starts.last().unwrap_or(&0);
+                let run = starts.len().saturating_sub(1) as u32;
+                for j in 0..k {
+                    let at = first + j * raw.table;
+                    for i in 0..run {
+                        let h = &mut hash_table[((at + i) % hash_table_size) as usize];
+                        if h.block_index == HASH_ENTRY_FREE {
+                            *h = MpqHash { block_index: HASH_ENTRY_DELETED, ..MpqHash::new_empty() };
+                        }
+                    }
+                    put_from(&mut hash_table, (at + run) % hash_table_size, MpqHash { block_index, ..*hash })?;
+                }
+            }
+            current_pos += data.len() as u32;
         }
 
         // 6. Generate and write (listfile)
@@ -511,6 +598,9 @@ impl MpqArchiveBuilder {
             for entry in &self.files {
                 attributes_content.extend_from_slice(&entry.crc32.to_le_bytes());
             }
+            for raw in &self.raws {
+                attributes_content.extend_from_slice(&raw.crc32.to_le_bytes());
+            }
             // (listfile)
             if let Some((crc, _, _)) = listfile_attributes {
                 attributes_content.extend_from_slice(&crc.to_le_bytes());
@@ -522,6 +612,9 @@ impl MpqArchiveBuilder {
             for entry in &self.files {
                 attributes_content.extend_from_slice(&entry.file_time.to_le_bytes());
             }
+            for raw in &self.raws {
+                attributes_content.extend_from_slice(&raw.file_time.to_le_bytes());
+            }
             if let Some((_, time, _)) = listfile_attributes {
                 attributes_content.extend_from_slice(&time.to_le_bytes());
             }
@@ -530,6 +623,9 @@ impl MpqArchiveBuilder {
             // MD5s
             for entry in &self.files {
                 attributes_content.extend_from_slice(&entry.md5);
+            }
+            for raw in &self.raws {
+                attributes_content.extend_from_slice(&raw.md5);
             }
             if let Some((_, _, md5)) = listfile_attributes {
                 attributes_content.extend_from_slice(&md5);
@@ -602,7 +698,7 @@ impl MpqArchiveBuilder {
 
         // 10. Finalize Header
         let archive_size = current_pos;
-        writer.seek(std::io::SeekFrom::Start(0))?;
+        writer.seek(std::io::SeekFrom::Start(self.prefix.len() as u64))?;
         write_mpq_header(
             &mut writer,
             &self.options,
@@ -730,6 +826,25 @@ impl MpqArchiveBuilder {
         *current_pos += compressed_size;
         Ok(())
     }
+}
+
+/// `entry` put in `table` from place `start`: at the first free place
+/// from it; nothing when the same entry is there already on the way.
+fn put_from(table: &mut [MpqHash], start: u32, entry: MpqHash) -> MpqResult<()> {
+    let n = table.len() as u32;
+    let mut i = start % n;
+    for _ in 0..n {
+        let h = &mut table[i as usize];
+        if h.block_index == HASH_ENTRY_FREE {
+            *h = entry;
+            return Ok(());
+        }
+        if h.hash_check_a == entry.hash_check_a && h.hash_check_b == entry.hash_check_b && h.locale == entry.locale && h.platform == entry.platform {
+            return Ok(());
+        }
+        i = (i + 1) % n;
+    }
+    Err(MpqError::DiskFull)
 }
 
 /// Write hash table to file.

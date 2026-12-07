@@ -54,7 +54,7 @@ fn invalid(message: &str) -> MpqError {
 }
 
 /// The key the file at block `index` is encrypted with, where it lies now.
-fn file_key(archive: &MpqArchive, index: usize, block: &MpqBlock, raw: &[u8]) -> MpqResult<u32> {
+pub(crate) fn file_key(archive: &MpqArchive, index: usize, block: &MpqBlock, raw: &[u8]) -> MpqResult<u32> {
     if let Some(name) = archive.get_filename_by_block_index(index) {
         return Ok(calculate_file_key(&name, block.file_pos as u64, block.file_size, block.flags));
     }
@@ -75,7 +75,7 @@ fn file_key(archive: &MpqArchive, index: usize, block: &MpqBlock, raw: &[u8]) ->
 
 /// `raw` (a file's data as stored, encrypted with `old`) encrypted with
 /// `new` instead, sector by sector as it's stored.
-fn rekey(raw: &mut [u8], block: &MpqBlock, sector_size: u32, old: u32, new: u32) -> MpqResult<()> {
+pub(crate) fn rekey(raw: &mut [u8], block: &MpqBlock, sector_size: u32, old: u32, new: u32) -> MpqResult<()> {
     if block.flags & MPQ_FILE_SINGLE_UNIT != 0 {
         decrypt_block(raw, old);
         encrypt_block(raw, new);
