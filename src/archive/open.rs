@@ -361,6 +361,20 @@ impl MpqArchive {
         })
     }
 
+    /// The archive stored as file `name` of this one (War3x.mpq's
+    /// `C.mpq`, a tileset's), opened where it lies, as Storm opens one: it
+    /// must be stored whole (not compressed, not encrypted).
+    pub fn open_inner(&self, name: &str) -> MpqResult<MpqArchive> {
+        let index = self.block_of(name).ok_or(MpqError::FileNotFound)?;
+        let block = &self.block_table[index as usize];
+        let hi = self.hi_block_table.get(index as usize).copied().unwrap_or(0) as u64;
+        let stored = crate::constants::MPQ_FILE_IMPLODE | crate::constants::MPQ_FILE_COMPRESS | crate::constants::MPQ_FILE_ENCRYPTED;
+        if block.flags & stored != 0 {
+            return Err(MpqError::Generic(format!("{name}: stored compressed or encrypted, not an archive to open where it lies")));
+        }
+        MpqArchive::open_at(&self.path, self.mpq_offset + (hi << 32) + block.file_pos as u64)
+    }
+
     /// The block file `name` is in, as the game finds it.
     pub fn block_of(&self, name: &str) -> Option<u32> {
         find_file_entry(&self.hash_table, &self.block_table, name, 0).map(|(i, _)| i)

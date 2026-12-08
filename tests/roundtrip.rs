@@ -102,3 +102,26 @@ fn an_archive_where_it_is() {
     assert!(MpqArchive::open_at(&both, at + 1).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// An archive stored whole as another's file (War3x.mpq's C.mpq) opened
+/// where it lies; one stored compressed isn't.
+#[test]
+fn an_archive_inside_another() {
+    let dir = std::env::temp_dir().join(format!("storm-inner-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (inner, outer) = (dir.join("C.mpq"), dir.join("War3x.mpq"));
+    MpqArchiveBuilder::new(&inner).add_file("ReplaceableTextures\\Cliff\\Cliff0.blp", b"felwood".to_vec()).build().unwrap();
+    let bytes = std::fs::read(&inner).unwrap();
+    MpqArchiveBuilder::new(&outer)
+        .add_file("base.txt", b"base".to_vec())
+        .add_file_with_flags("C.mpq", bytes.clone(), MPQ_FILE_EXISTS)
+        .add_file_with_flags("Z.mpq", bytes, MPQ_FILE_EXISTS | MPQ_FILE_COMPRESS)
+        .build()
+        .unwrap();
+    let a = MpqArchive::open(&outer).unwrap();
+    let c = a.open_inner("C.mpq").unwrap();
+    assert_eq!(c.read_file("ReplaceableTextures\\Cliff\\Cliff0.blp").unwrap(), b"felwood");
+    assert!(a.open_inner("Z.mpq").is_err());
+    assert!(a.open_inner("Q.mpq").is_err());
+    std::fs::remove_dir_all(&dir).ok();
+}

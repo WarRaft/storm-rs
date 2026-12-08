@@ -54,7 +54,12 @@ wc3-mcp, wc3-run and the rest.
   War3Patch.mpq), each over the earlier, then the folder's loose files over
   them; a later folder over an earlier; names in any case on disk. `read`
   gives the topmost copy; `holders(name)` every layer that has it (lowest
-  first), `read_in(layer, name)` each.
+  first), `read_in(layer, name)` each. `open_with_inner(.., inner)` puts
+  an archive stored in them (a tileset's `C.mpq`) under each folder's last
+  archive, as Game.dll does: the one in the highest archive below.
+- **`MpqArchive::open_inner(name)`:** an archive stored whole (not
+  compressed, not encrypted) as one of this one's files, opened where it
+  lies (`open_at`), as Storm opens War3x.mpq's `C.mpq`.
 - **CLI** (`cargo install --path cli`):
 
 ```text

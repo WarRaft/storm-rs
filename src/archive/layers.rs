@@ -80,10 +80,31 @@ impl Layers {
     /// reported (`path: error`), and the rest still apply. A folder that
     /// doesn't exist adds nothing.
     pub fn open(folders: &[PathBuf], archives: &[&str]) -> (Layers, Vec<String>) {
+        Layers::open_with_inner(folders, archives, None)
+    }
+
+    /// [`open`](Self::open), with `inner` (an archive stored in one of
+    /// them: a tileset's `C.mpq`) right under each folder's last archive:
+    /// as Game.dll opens `%c.mpq` (priority 6, War3Patch.mpq's 8, War3.mpq
+    /// and War3x.mpq's 2 and 3), the one Storm finds, in the highest
+    /// archive below that has it, opened where it lies.
+    pub fn open_with_inner(folders: &[PathBuf], archives: &[&str], inner: Option<&str>) -> (Layers, Vec<String>) {
         let mut out = Layers::default();
         let mut errors = Vec::new();
         for folder in folders {
-            for name in archives {
+            let first = out.layers.len();
+            for (i, name) in archives.iter().enumerate() {
+                if let Some(inner) = inner.filter(|_| i + 1 == archives.len()) {
+                    let holder = out.layers[first..].iter().rev().find_map(|l| match l {
+                        Layer::Archive(a) if a.has_file(inner) => Some(a),
+                        _ => None,
+                    });
+                    match holder.map(|a| (a.path.clone(), a.open_inner(inner))) {
+                        Some((_, Ok(archive))) => out.layers.push(Layer::Archive(Box::new(archive))),
+                        Some((path, Err(e))) => errors.push(format!("{path}: {inner}: {e}")),
+                        None => {}
+                    }
+                }
                 let Some(path) = find_entry(folder, name) else { continue };
                 if !path.is_file() {
                     continue;
