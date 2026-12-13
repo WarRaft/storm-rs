@@ -158,6 +158,11 @@ impl Layers {
         self.layers.is_empty()
     }
 
+    /// How many layers there are (what [`holders`](Self::holders) counts).
+    pub fn len(&self) -> usize {
+        self.layers.len()
+    }
+
     /// Where `name` comes from: the topmost layer that has it.
     pub fn find(&self, name: &str) -> Option<Source> {
         let name = clean_name(name)?;
