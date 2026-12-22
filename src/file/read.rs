@@ -51,6 +51,50 @@ pub fn read_file_keyed<R: Read + Seek>(
     read_file_sectored(reader, archive, file_info, key)
 }
 
+/// Each sector's compression methods (its first byte) when it's packed
+/// (a compressed file's sector smaller than what it unpacks to), else
+/// None: what a reader that gives up a check on lossy methods (Storm's
+/// ADPCM ones, 0x40 and 0x80) needs. Empty for a file not in sectors (in
+/// one unit, not compressed or imploded); an imploded one's sectors are
+/// all None (no methods' byte).
+pub fn sector_methods_keyed<R: Read + Seek>(
+    reader: &mut R,
+    archive: &MpqArchive,
+    file_info: &FileInfo,
+    key: Option<u32>,
+) -> MpqResult<Vec<Option<u8>>> {
+    let flags = file_info.flags;
+    if flags & MPQ_FILE_SINGLE_UNIT != 0 || flags & (MPQ_FILE_COMPRESS | MPQ_FILE_IMPLODE) == 0 {
+        return Ok(Vec::new());
+    }
+    let key = key.unwrap_or_else(|| calculate_file_key(&file_info.name, file_info.offset - archive.mpq_offset, file_info.file_size, flags));
+    let file_size = file_info.file_size as usize;
+    let sector_size = archive.sector_size as usize;
+    let num_sectors = file_size.div_ceil(sector_size);
+    let offsets = read_sector_offsets(reader, file_info, num_sectors, key)?;
+    let mut methods = Vec::with_capacity(num_sectors);
+    for i in 0..num_sectors {
+        let (start, end) = (offsets[i] as usize, offsets[i + 1] as usize);
+        let unpacked = (file_size - i * sector_size).min(sector_size);
+        if end <= start || end - start >= unpacked || flags & MPQ_FILE_COMPRESS == 0 {
+            methods.push(None);
+            continue;
+        }
+        reader.seek(SeekFrom::Start(file_info.offset + start as u64))?;
+        let mut first = [0u8; 4];
+        let n = (end - start).min(4);
+        reader.read_exact(&mut first[..n])?;
+        if flags & MPQ_FILE_ENCRYPTED != 0 {
+            // The block's first word decrypted (the rest of it isn't needed).
+            if n == 4 {
+                decrypt_block(&mut first, key.wrapping_add(i as u32));
+            }
+        }
+        methods.push(Some(first[0]));
+    }
+    Ok(methods)
+}
+
 /// Read a single-unit file (entire file compressed as one block).
 fn read_file_single_unit<R: Read + Seek>(
     reader: &mut R,

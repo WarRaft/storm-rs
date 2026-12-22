@@ -438,6 +438,14 @@ impl MpqArchive {
         Ok(data)
     }
 
+    /// Block `index`'s sectors' compression methods with `key` as its
+    /// file's key ([`crate::file::sector_methods_keyed`]).
+    pub fn block_sector_methods(&self, index: u32, key: u32) -> MpqResult<Vec<Option<u8>>> {
+        let info = self.block_info(index, "").ok_or(MpqError::FileNotFound)?;
+        let mut reader = BufReader::new(File::open(&self.path)?);
+        crate::file::sector_methods_keyed(&mut reader, self, &info, Some(key))
+    }
+
     /// The keys an encrypted block's file may have, found from its data
     /// (StormLib's `DetectFileKey...`): a compressed one in sectors by its
     /// sector offset table (its first entry the table's size, or a few
