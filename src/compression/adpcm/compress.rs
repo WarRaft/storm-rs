@@ -28,6 +28,12 @@ impl AdpcmOutputStream {
 
 /// Compress data using IMA ADPCM.
 pub fn compress_adpcm(input: &[u8], channels: usize) -> MpqResult<Vec<u8>> {
+    compress_adpcm_level(input, channels, 4)
+}
+
+/// Compress data using IMA ADPCM at a compression level (Storm's: 4, 5
+/// or 6; its bit shift one less).
+pub fn compress_adpcm_level(input: &[u8], channels: usize, compression_level: i32) -> MpqResult<Vec<u8>> {
     if input.is_empty() {
         return Ok(Vec::new());
     }
@@ -37,8 +43,6 @@ pub fn compress_adpcm(input: &[u8], channels: usize) -> MpqResult<Vec<u8>> {
         return Err(MpqError::CompressionFailed);
     }
 
-    // Compression level (StormLib defaults to 4 for mono/stereo)
-    let compression_level = 4;
     let bit_shift = compression_level - 1;
 
     let num_samples = input.len() / 2;

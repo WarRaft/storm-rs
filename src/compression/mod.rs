@@ -1,10 +1,10 @@
 //! Compression/decompression module for MPQ archives.
 //! Ported from SCompression.cpp
 
-mod adpcm;
-mod huffman;
+pub mod adpcm;
+pub mod huffman;
 pub mod lzma;
-mod pkware;
+pub mod pkware;
 mod sparse;
 
 pub use pkware::explode as pkware_explode;
