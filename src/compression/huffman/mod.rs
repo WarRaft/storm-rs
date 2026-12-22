@@ -105,15 +105,16 @@ pub fn decompress_huffman(input: &[u8], output_size: usize) -> Result<Vec<u8>, &
 
 /// Compress data using Huffman encoding.
 pub fn compress_huffman(input: &[u8]) -> Result<Vec<u8>, &'static str> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
     compress_huffman_type(input, 0)
 }
 
 /// Compress data using Huffman encoding with a tree type (0-8: Storm's
-/// weight tables; ADPCM's data 6-8).
+/// weight tables; ADPCM's data 6-8). As Storm's: no input still gives the
+/// type and the end's code.
 pub fn compress_huffman_type(input: &[u8], compression_type: u8) -> Result<Vec<u8>, &'static str> {
-    if input.is_empty() {
-        return Ok(Vec::new());
-    }
 
     // Output buffer
     let mut output = Vec::with_capacity(input.len());
