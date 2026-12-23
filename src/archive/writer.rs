@@ -69,6 +69,14 @@ struct FileMetadata {
     file_time: u64,
 }
 
+/// A hash entry a removed file leaves: free for another, but not the end
+/// of a search.
+fn deleted_hash() -> MpqHash {
+    let mut hash = MpqHash::new_empty();
+    hash.block_index = HASH_ENTRY_DELETED;
+    hash
+}
+
 /// Writable MPQ archive.
 pub struct MpqArchiveWriter {
     #[allow(dead_code)]
@@ -212,27 +220,17 @@ impl MpqArchiveWriter {
     pub fn remove_file(&mut self, name: &str) -> MpqResult<()> {
         let hash_a = hash_string(name, MPQ_HASH_NAME_A);
         let hash_b = hash_string(name, MPQ_HASH_NAME_B);
-        let start_index = hash_string(name, MPQ_HASH_TABLE_INDEX) as usize % self.hash_table.len();
-
-        let mut found = false;
-        let mut index = start_index;
-        loop {
-            let entry = &mut self.hash_table[index];
-            if entry.block_index == HASH_ENTRY_FREE {
-                break;
-            }
-            if entry.hash_check_a == hash_a && entry.hash_check_b == hash_b && entry.block_index != HASH_ENTRY_DELETED {
-                entry.block_index = HASH_ENTRY_DELETED;
-                entry.hash_check_a = 0xFFFFFFFF;
-                entry.hash_check_b = 0xFFFFFFFF;
-                entry.locale = 0xFFFF;
-                entry.platform = 0xFF;
-                entry.flags = 0xFF;
-                found = true;
-            }
-            index = (index + 1) % self.hash_table.len();
-            if index == start_index {
-                break;
+        // Found by a search, then every entry of it anywhere.
+        let len = self.hash_table.len();
+        let start = hash_string(name, MPQ_HASH_TABLE_INDEX) as usize % len;
+        let is = |e: &MpqHash| e.hash_check_a == hash_a && e.hash_check_b == hash_b && e.block_index != HASH_ENTRY_DELETED && e.block_index != HASH_ENTRY_FREE;
+        let found = (0..len)
+            .map(|i| &self.hash_table[(start + i) % len])
+            .take_while(|e| e.block_index != HASH_ENTRY_FREE)
+            .any(is);
+        if found {
+            for entry in self.hash_table.iter_mut().filter(|e| is(e)) {
+                *entry = deleted_hash();
             }
         }
         if !found {
@@ -248,6 +246,9 @@ impl MpqArchiveWriter {
 
     /// Rename a file in the archive.
     pub fn rename_file(&mut self, old_name: &str, new_name: &str) -> MpqResult<()> {
+        // Room for the new name made first: a table grown moves the old one.
+        self.find_free_hash_entry(new_name)?;
+
         // 1. Find old entry
         let old_hash_a = hash_string(old_name, MPQ_HASH_NAME_A);
         let old_hash_b = hash_string(old_name, MPQ_HASH_NAME_B);
@@ -385,9 +386,11 @@ impl MpqArchiveWriter {
         self.hash_table[new_index].hash_check_b = hash_string(new_name, MPQ_HASH_NAME_B);
         self.hash_table[new_index].locale = old_entry.locale;
         self.hash_table[new_index].platform = old_entry.platform;
+        self.hash_table[new_index].flags = old_entry.flags;
         self.hash_table[new_index].block_index = old_entry.block_index;
 
         // 4. Mark old entry as deleted
+        self.drop_copies(old_name, old_entry_index);
         self.hash_table[old_entry_index].block_index = HASH_ENTRY_DELETED;
         self.hash_table[old_entry_index].hash_check_a = 0xFFFFFFFF;
         self.hash_table[old_entry_index].hash_check_b = 0xFFFFFFFF;
@@ -539,11 +542,15 @@ impl MpqArchiveWriter {
             self.new_blocks.insert(block_index, metadata.clone());
         }
 
+        // A copy of the old entry elsewhere (a table grown with names not
+        // known then) would keep the old file.
+        self.drop_copies(name, hash_index);
         // Update hash entry
         self.hash_table[hash_index].hash_check_a = hash_string(name, MPQ_HASH_NAME_A);
         self.hash_table[hash_index].hash_check_b = hash_string(name, MPQ_HASH_NAME_B);
         self.hash_table[hash_index].locale = options.locale;
         self.hash_table[hash_index].platform = 0;
+        self.hash_table[hash_index].flags = 0;
         self.hash_table[hash_index].block_index = block_index;
 
         // Update data position for next file
@@ -552,32 +559,120 @@ impl MpqArchiveWriter {
         Ok(())
     }
 
-    /// Find a free hash entry for the given filename.
-    fn find_free_hash_entry(&self, name: &str) -> MpqResult<usize> {
-        let hash_a = hash_string(name, MPQ_HASH_NAME_A);
-        let hash_b = hash_string(name, MPQ_HASH_NAME_B);
-        let start_index = hash_string(name, MPQ_HASH_TABLE_INDEX) as usize % self.hash_table.len();
-
-        let mut index = start_index;
-        loop {
-            let entry = &self.hash_table[index];
-
-            // Check if this is the same file
-            if entry.hash_check_a == hash_a && entry.hash_check_b == hash_b {
-                // Found existing entry, reuse it (overwrite)
-                return Ok(index);
-            }
-
-            // Found free entry
-            if entry.block_index == HASH_ENTRY_FREE {
-                return Ok(index);
-            }
-
-            index = (index + 1) % self.hash_table.len();
-            if index == start_index {
-                return Err(MpqError::BufferTooSmall);
+    /// The entries that say what the one at `index` (of `name`, if it's
+    /// its) does, but for it: marked deleted.
+    fn drop_copies(&mut self, name: &str, index: usize) {
+        let was = self.hash_table[index];
+        if was.block_index == HASH_ENTRY_FREE
+            || was.block_index == HASH_ENTRY_DELETED
+            || was.hash_check_a != hash_string(name, MPQ_HASH_NAME_A)
+        {
+            return;
+        }
+        for (i, entry) in self.hash_table.iter_mut().enumerate() {
+            if i != index
+                && (entry.hash_check_a, entry.hash_check_b, entry.block_index) == (was.hash_check_a, was.hash_check_b, was.block_index)
+            {
+                *entry = deleted_hash();
             }
         }
+    }
+
+    /// Where `name`'s hash entry goes: its own if it has one, else the
+    /// first a removed file left on the way, else the free one that ends
+    /// it. None left: the table is made twice as big.
+    fn find_free_hash_entry(&mut self, name: &str) -> MpqResult<usize> {
+        if let Some(index) = self.place_for(name) {
+            return Ok(index);
+        }
+        self.grow_hash_table()?;
+        self.place_for(name).ok_or_else(|| {
+            MpqError::Generic(format!("no room for {name}: the archive's table of names is full of files whose names aren't known"))
+        })
+    }
+
+    /// [`find_free_hash_entry`](Self::find_free_hash_entry) in the table as
+    /// it is.
+    fn place_for(&self, name: &str) -> Option<usize> {
+        let hash_a = hash_string(name, MPQ_HASH_NAME_A);
+        let hash_b = hash_string(name, MPQ_HASH_NAME_B);
+        let len = self.hash_table.len();
+        let start = hash_string(name, MPQ_HASH_TABLE_INDEX) as usize % len;
+        let mut removed = None;
+        for index in (0..len).map(|i| (start + i) % len) {
+            let entry = &self.hash_table[index];
+            if entry.block_index == HASH_ENTRY_FREE {
+                return removed.or(Some(index));
+            }
+            if entry.block_index == HASH_ENTRY_DELETED {
+                removed = removed.or(Some(index));
+            } else if entry.hash_check_a == hash_a && entry.hash_check_b == hash_b {
+                return Some(index);
+            }
+        }
+        removed
+    }
+
+    /// The names known of the archive's files: its `(listfile)`'s, those
+    /// added since, its own files'.
+    fn known_names(&self) -> Vec<String> {
+        let listfile = String::from_utf8_lossy(&self.listfile_content);
+        listfile
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .chain(self.new_files.iter().cloned())
+            .chain(["(listfile)", "(attributes)", "(signature)"].map(String::from))
+            .collect()
+    }
+
+    /// The hash table twice as big. Where an entry goes in it is told by
+    /// its file's name alone, and a protected map's files may have none
+    /// known: so the table is laid down twice, one after the other, which
+    /// finds every file just as before (a search starts at the same place
+    /// of either half, and meets the same entries). Then what's known by
+    /// name is put where it belongs, once.
+    fn grow_hash_table(&mut self) -> MpqResult<()> {
+        /// The most Storm takes.
+        const MOST: usize = 0x80000;
+        let len = self.hash_table.len();
+        if !len.is_power_of_two() || len >= MOST {
+            return Err(MpqError::Generic(format!("the archive's table of names is full ({len} places) and can't be made bigger")));
+        }
+        let known: HashMap<(u32, u32), usize> = self
+            .known_names()
+            .iter()
+            .map(|n| ((hash_string(n, MPQ_HASH_NAME_A), hash_string(n, MPQ_HASH_NAME_B)), hash_string(n, MPQ_HASH_TABLE_INDEX) as usize))
+            .collect();
+        let live = |e: &MpqHash| e.block_index != HASH_ENTRY_FREE && e.block_index != HASH_ENTRY_DELETED;
+        let start = |e: &MpqHash| known.get(&(e.hash_check_a, e.hash_check_b)).copied();
+        let old = &self.hash_table;
+        let nameless = old.iter().any(|e| live(e) && start(e).is_none());
+        let mut table = if nameless { [old.as_slice(), old.as_slice()].concat() } else { vec![MpqHash::new_empty(); len * 2] };
+        if nameless {
+            // The known ones' places taken by none, but not the end of a
+            // search for one past them.
+            for entry in table.iter_mut().filter(|e| live(e) && start(e).is_some()) {
+                *entry = deleted_hash();
+            }
+        }
+        // In the order a search meets them (one name's: its languages'),
+        // from after a free place: no search goes over it.
+        let first = old.iter().position(|e| e.block_index == HASH_ENTRY_FREE).map_or(0, |f| f + 1);
+        for i in 0..len {
+            let entry = &old[(first + i) % len];
+            let Some(at) = start(entry).filter(|_| live(entry)) else { continue };
+            let place = (0..len * 2)
+                .map(|k| (at + k) % (len * 2))
+                .find(|k| !live(&table[*k]))
+                .ok_or(MpqError::DiskFull)?;
+            table[place] = *entry;
+        }
+        debug!("grow_hash_table: {} to {}", len, len * 2);
+        self.hash_table = table;
+        self.header.hash_table_size = (len * 2) as u32;
+        Ok(())
     }
 
     /// Prepare file data (compress and encrypt).
@@ -734,21 +829,7 @@ impl MpqArchiveWriter {
         }
 
         // 2. Collect all known names
-        let mut known_names = Vec::new();
-
-        // From listfile
-        let listfile_str = String::from_utf8_lossy(&self.listfile_content);
-        for line in listfile_str.lines() {
-            let name = line.trim();
-            if !name.is_empty() {
-                known_names.push(name.to_string());
-            }
-        }
-
-        // From new_files
-        for name in &self.new_files {
-            known_names.push(name.clone());
-        }
+        let known_names = self.known_names();
 
         // 3. Create new table
         let mut new_hash_table = vec![MpqHash::new_empty(); new_size as usize];
@@ -1448,6 +1529,60 @@ mod tests {
 
         std::fs::remove_file(path).ok();
 
+        Ok(())
+    }
+
+    /// Files added past the table's size: it grows, every file is still
+    /// found, those whose names aren't known too.
+    #[test]
+    fn a_full_table_grows() -> MpqResult<()> {
+        let dir = std::env::temp_dir().join(format!("storm-grow-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        for nameless in [false, true] {
+            let path = dir.join(format!("{nameless}.mpq"));
+            let path = path.to_str().unwrap();
+            crate::archive::create_archive(path, &crate::archive::MpqCreateOptions { max_file_count: 8, ..Default::default() })?;
+            let old: Vec<String> = (0..5).map(|i| format!("old\\{i}.txt")).collect();
+            let mut writer = MpqArchiveWriter::open(path)?;
+            for name in &old {
+                writer.add_file(name, name.as_bytes(), &AddFileOptions::default())?;
+            }
+            if nameless {
+                writer.set_listfile(&[]);
+                writer.new_files.clear();
+            }
+            writer.finish()?;
+            for i in 0..40 {
+                let name = format!("war3mapImported\\{i}.mdx");
+                let mut writer = MpqArchiveWriter::open(path)?;
+                writer.add_file(&name, name.as_bytes(), &AddFileOptions::default())?;
+                writer.finish()?;
+                crate::archive::compact::compact_archive(path)?;
+                let archive = MpqArchive::open(path)?;
+                for name in old.iter().cloned().chain((0..=i).map(|i| format!("war3mapImported\\{i}.mdx"))) {
+                    assert_eq!(archive.read_file(&name)?, name.as_bytes(), "{name} after {i}, nameless: {nameless}");
+                }
+            }
+            assert_eq!(MpqArchive::open(path)?.hash_table.len(), 64);
+
+            // A file of no known name replaced, renamed and removed: no old
+            // copy of it left.
+            let mut writer = MpqArchiveWriter::open(path)?;
+            writer.add_file(&old[0], b"new", &AddFileOptions::default())?;
+            writer.rename_file(&old[1], "renamed.txt")?;
+            writer.remove_file(&old[2])?;
+            writer.finish()?;
+            let archive = MpqArchive::open(path)?;
+            assert_eq!(archive.read_file(&old[0])?, b"new");
+            assert_eq!(archive.read_file("renamed.txt")?, old[1].as_bytes());
+            assert!(!archive.has_file(&old[1]) && !archive.has_file(&old[2]));
+            for name in &old[..3] {
+                let (a, b) = (hash_string(name, MPQ_HASH_NAME_A), hash_string(name, MPQ_HASH_NAME_B));
+                let left = archive.hash_table.iter().filter(|e| (e.hash_check_a, e.hash_check_b) == (a, b)).count();
+                assert_eq!(left, (name == &old[0]) as usize, "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&dir)?;
         Ok(())
     }
 }

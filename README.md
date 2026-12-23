@@ -104,6 +104,9 @@ storm rename  <archive> <old> <new>
    each checked by opening. On `../maps`' 16 maps: as few or fewer
    nameless than the Doctor, 5–20× faster; its `names/learned.txt` adds
    none. Written back by `MpqArchiveWriter::set_listfile`.
+   A hash table with no place left for a file grows twice as big
+   (`grow_hash_table`): files of no known name by the table laid down
+   twice, each still found; a removed file's place is taken again.
 4. [ ] **Writing** (`mpq_rebuild.py`, `mpqadd.py`, `mpqreplace.py`,
    `mpqpatch.py`, `mpq_recompress.py`): a clean archive of a set of files,
    add/replace (in place when they fit), many at once, best deflate
