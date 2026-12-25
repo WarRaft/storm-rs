@@ -49,6 +49,21 @@ pub struct MpqArchive {
     pub bitmap_block_size: u32,
 }
 
+/// How many blocks an `(attributes)` file of `len` bytes tells of: each
+/// of the archive's `block_count`, or one less, `(attributes)` itself left
+/// out (StormLib reads both; World Editor's and others' archives have
+/// either). The arrays lie one after another, so read by a wrong count
+/// all but the first are off by a value.
+pub(crate) fn attribute_count(len: usize, flags: u32, block_count: usize) -> usize {
+    let mut each = 0;
+    for (flag, size) in [(MPQ_ATTRIBUTE_CRC32, 4), (MPQ_ATTRIBUTE_FILETIME, 8), (MPQ_ATTRIBUTE_MD5, 16)] {
+        if flags & flag != 0 {
+            each += size;
+        }
+    }
+    if each == 0 { block_count } else { (len.saturating_sub(8) / each).min(block_count) }
+}
+
 impl MpqArchive {
     /// Open an MPQ archive from a file path.
     pub fn open<P: AsRef<Path>>(path: P) -> MpqResult<Self> {
@@ -598,9 +613,11 @@ impl MpqArchive {
 
         // The (attributes) file contains arrays of values for each block in the block table.
         // The arrays are present based on the flags.
-        // The size of each array is block_table.len().
+        // Each is of `block_table.len()` values, or one less
+        // (`attribute_count`).
 
         let block_count = self.block_table.len();
+        let stored = attribute_count(data.len(), flags, block_count);
         let mut attributes = vec![None; block_count];
 
         // Initialize attributes with defaults
@@ -610,7 +627,7 @@ impl MpqArchive {
 
         // Read CRC32 array
         if (flags & MPQ_ATTRIBUTE_CRC32) != 0 {
-            for i in 0..block_count {
+            for i in 0..stored {
                 if let Ok(val) = cursor.read_u32::<LittleEndian>() {
                     if let Some(attr) = &mut attributes[i] {
                         attr.crc32 = val;
@@ -623,7 +640,7 @@ impl MpqArchive {
 
         // Read FileTime array
         if (flags & MPQ_ATTRIBUTE_FILETIME) != 0 {
-            for i in 0..block_count {
+            for i in 0..stored {
                 if let Ok(val) = cursor.read_u64::<LittleEndian>() {
                     if let Some(attr) = &mut attributes[i] {
                         attr.file_time = val;
@@ -636,7 +653,7 @@ impl MpqArchive {
 
         // Read MD5 array
         if (flags & MPQ_ATTRIBUTE_MD5) != 0 {
-            for i in 0..block_count {
+            for i in 0..stored {
                 let mut buf = [0u8; 16];
                 if cursor.read_exact(&mut buf).is_ok() {
                     if let Some(attr) = &mut attributes[i] {

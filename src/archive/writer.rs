@@ -1115,6 +1115,9 @@ impl MpqArchiveWriter {
         if version != 100 {
             return Ok(()); // Unknown version
         }
+        // How many blocks the old arrays are of (often one less than the
+        // table: without (attributes) itself).
+        let old_count = crate::archive::open::attribute_count(self.attributes_content.len(), flags, self.initial_block_count);
 
         // We need to reconstruct the arrays.
         // The arrays correspond to the OLD block table.
@@ -1139,7 +1142,7 @@ impl MpqArchiveWriter {
             // For now, let's respect the flags in the file.
 
             if (flags & MPQ_ATTRIBUTE_CRC32) != 0 {
-                for _ in 0..self.initial_block_count {
+                for _ in 0..old_count {
                     if let Ok(val) = cursor.read_u32::<LittleEndian>() {
                         old_crc32s.push(val);
                     } else {
@@ -1149,7 +1152,7 @@ impl MpqArchiveWriter {
             }
 
             if (flags & MPQ_ATTRIBUTE_FILETIME) != 0 {
-                for _ in 0..self.initial_block_count {
+                for _ in 0..old_count {
                     if let Ok(val) = cursor.read_u64::<LittleEndian>() {
                         old_filetimes.push(val);
                     } else {
@@ -1159,7 +1162,7 @@ impl MpqArchiveWriter {
             }
 
             if (flags & MPQ_ATTRIBUTE_MD5) != 0 {
-                for _ in 0..self.initial_block_count {
+                for _ in 0..old_count {
                     let mut buf = [0u8; 16];
                     if cursor.read_exact(&mut buf).is_ok() {
                         old_md5s.push(buf);
@@ -1170,8 +1173,9 @@ impl MpqArchiveWriter {
             }
         }
 
-        // Iterate over ALL blocks
-        for i in 0..self.block_table.len() {
+        // Iterate over ALL blocks, and the one (attributes) itself gets
+        // below: zeros, nothing to check it by.
+        for i in 0..self.block_table.len() + 1 {
             let mut crc32 = 0;
             let mut file_time = 0;
             let mut md5 = [0u8; 16];
@@ -1484,6 +1488,41 @@ mod tests {
         assert_eq!(info.crc32, crate::verify::calculate_crc32(content));
 
         std::fs::remove_file(path).ok();
+    }
+
+    /// A file added leaves every other one's CRC and MD5 its own.
+    #[test]
+    fn attributes_stay_each_files_own() {
+        let path = std::env::temp_dir().join(format!("storm-attributes-{}.mpq", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        crate::archive::create::MpqArchiveBuilder::new(&path)
+            .options(crate::archive::create::MpqCreateOptions::v1().create_attributes(true))
+            .add_file("a.txt", b"first".to_vec())
+            .add_file("b.txt", b"second".to_vec())
+            .build()
+            .unwrap();
+        for (name, data) in [("c.txt", &b"third"[..]), ("a.txt", b"first again"), ("d.txt", b"fourth")] {
+            let mut writer = MpqArchiveWriter::open(&path).unwrap();
+            writer.add_file(name, data, &AddFileOptions::default()).unwrap();
+            writer.finish().unwrap();
+        }
+        let archive = MpqArchive::open(&path).unwrap();
+        for (name, data) in [("a.txt", &b"first again"[..]), ("b.txt", b"second"), ("c.txt", b"third"), ("d.txt", b"fourth")] {
+            let info = archive.get_file_info(name).unwrap();
+            assert_eq!((info.crc32, info.md5), (calculate_crc32(data), calculate_md5(data)), "{name}");
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    /// Arrays without a value for `(attributes)` itself, as others write them.
+    #[test]
+    fn attributes_of_one_block_less() {
+        use crate::archive::open::attribute_count;
+        let all = MPQ_ATTRIBUTE_CRC32 | MPQ_ATTRIBUTE_FILETIME | MPQ_ATTRIBUTE_MD5;
+        assert_eq!(attribute_count(8 + 28 * 10, all, 10), 10);
+        assert_eq!(attribute_count(8 + 28 * 9, all, 10), 9);
+        assert_eq!(attribute_count(8 + 4 * 9, MPQ_ATTRIBUTE_CRC32, 10), 9);
+        assert_eq!(attribute_count(8, 0, 10), 10);
     }
 
     #[test]
