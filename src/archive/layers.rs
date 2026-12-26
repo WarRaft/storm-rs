@@ -143,6 +143,20 @@ impl Layers {
         Ok(())
     }
 
+    /// Opens the archive at `path` anew where it's among the layers: it was
+    /// written over, and its files lie elsewhere now. Fails, leaving the
+    /// layer as it was, when it can't be opened.
+    pub fn reopen(&mut self, path: &Path) -> Result<(), String> {
+        for layer in &mut self.layers {
+            if let Layer::Archive(a) = layer
+                && Path::new(&a.path) == path
+            {
+                **a = MpqArchive::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Puts `files` on top of the layers.
     pub fn push_store(&mut self, store: Box<dyn Store>) {
         self.layers.push(Layer::Store(store));
