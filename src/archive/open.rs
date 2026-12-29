@@ -18,6 +18,8 @@ use super::tables::{find_file_entry, read_block_table, read_hash_table, read_hi_
 pub struct MpqArchive {
     /// Path to the archive file.
     pub path: String,
+    /// Stored in the archive at `path` as this file ([`open_inner`](Self::open_inner)).
+    pub inner: Option<String>,
     /// Offset of the MPQ header in the file.
     pub mpq_offset: u64,
     /// MPQ header.
@@ -108,6 +110,7 @@ impl MpqArchive {
 
         let mut archive = MpqArchive {
             path: path_str,
+            inner: None,
             mpq_offset,
             header,
             hash_table,
@@ -387,7 +390,16 @@ impl MpqArchive {
         if block.flags & stored != 0 {
             return Err(MpqError::Generic(format!("{name}: stored compressed or encrypted, not an archive to open where it lies")));
         }
-        MpqArchive::open_at(&self.path, self.mpq_offset + (hi << 32) + block.file_pos as u64)
+        let mut archive = MpqArchive::open_at(&self.path, self.mpq_offset + (hi << 32) + block.file_pos as u64)?;
+        archive.inner = Some(name.to_string());
+        Ok(archive)
+    }
+
+    /// Where it is, for who asks where a file came from: its path, one
+    /// stored in another under that (`War3x.mpq/C.mpq`).
+    pub fn place(&self) -> std::path::PathBuf {
+        let path = std::path::PathBuf::from(&self.path);
+        self.inner.as_ref().map_or(path.clone(), |i| path.join(i))
     }
 
     /// The block file `name` is in, as the game finds it.

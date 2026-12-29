@@ -58,7 +58,7 @@ enum Layer {
 /// Where a file was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
-    /// In this archive.
+    /// In this archive (one inside another: `War3x.mpq/C.mpq`).
     Archive(PathBuf),
     /// This file on disk.
     File(PathBuf),
@@ -252,7 +252,7 @@ impl Layer {
     /// Where this layer has `name` (a clean name), if it does.
     fn find(&self, name: &str) -> Option<Source> {
         match self {
-            Layer::Archive(a) => a.has_file(name).then(|| Source::Archive(PathBuf::from(&a.path))),
+            Layer::Archive(a) => a.has_file(name).then(|| Source::Archive(a.place())),
             Layer::Folder(dir) => find_file(dir, name).map(Source::File),
             Layer::File(path) => file_name(path).filter(|n| n.eq_ignore_ascii_case(name)).map(|_| Source::File(path.clone())),
             Layer::Store(f) => f.find(name),
@@ -267,7 +267,7 @@ impl Layer {
                     return None;
                 }
                 let data = a.read_file(name).ok()?;
-                Some((data, Source::Archive(PathBuf::from(&a.path))))
+                Some((data, Source::Archive(a.place())))
             }
             Layer::Folder(dir) => {
                 let path = find_file(dir, name)?;

@@ -709,6 +709,7 @@ mod tests {
     fn test_verify_raw_data() {
         let mut archive = MpqArchive {
             path: "test.mpq".to_string(),
+            inner: None,
             mpq_offset: 0,
             header: crate::types::MpqHeader::default(),
             hash_table: Vec::new(),
